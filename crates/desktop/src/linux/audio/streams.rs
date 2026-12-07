@@ -75,6 +75,8 @@ struct CaptureData {
 
 /// Loopback capture of the default sink's monitor (`stream.capture.sink`). Without a target the
 /// session manager links it to the default sink and moves it when the default changes.
+/// `state.restore-target=false` keeps WirePlumber from saving a one-off move (e.g. in a mixer) and
+/// pinning every later start to that sink, which would stop it following the default.
 pub struct Capture {
     _connected: Connected<CaptureData>,
 }
@@ -89,6 +91,7 @@ impl Capture {
                 *pw::keys::MEDIA_CATEGORY => "Capture",
                 *pw::keys::MEDIA_ROLE => "Music",
                 *pw::keys::STREAM_CAPTURE_SINK => "true",
+                "state.restore-target" => "false",
                 *pw::keys::NODE_NAME => "audiobridge_capture",
                 *pw::keys::NODE_DESCRIPTION => "AudioBridge: звук компьютера → телефон",
                 *pw::keys::NODE_LATENCY => LATENCY,
