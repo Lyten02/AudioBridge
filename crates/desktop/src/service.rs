@@ -8,6 +8,7 @@ use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
 use crate::audio::{self, AudioEngine, Hooks};
+use crate::endpoints::DefaultKind;
 use crate::media::MediaTransport;
 use crate::shared::{shared, MainCmd};
 
@@ -88,8 +89,9 @@ fn shutdown_server(rt: &Runtime) {
     }
 }
 
-fn set_default(id: &str, what: &str) {
-    match audio::set_default_endpoint(id) {
+fn set_default(id: &str, kind: DefaultKind) {
+    let what = kind.label();
+    match audio::set_default_endpoint(id, kind) {
         Ok(()) => tracing::info!("default {what} device set to {id}"),
         Err(error) => tracing::warn!("setting default {what} device failed: {error:#}"),
     }
@@ -104,7 +106,7 @@ fn restore_devices(enabled: bool) {
     if enabled {
         if settings.mic_enabled && settings.resume_mic_default {
             if let Some(id) = &devices.cable_capture_id {
-                set_default(id, "recording");
+                set_default(id, DefaultKind::Recording);
             }
         }
     } else {
@@ -112,26 +114,24 @@ fn restore_devices(enabled: bool) {
     }
     if !enabled && devices.default_capture_is_cable {
         if let Some(target) = devices.capture_restore_candidate(settings.last_default_capture.as_deref()) {
-            set_default(&target.id, "recording");
+            set_default(&target.id, DefaultKind::Recording);
         } else {
             tracing::warn!("cannot restore recording device: no non-CABLE endpoint");
         }
     }
     if devices.default_is_cable && (!enabled || settings.pc_audio_enabled) {
         if let Some(target) = devices.render_restore_candidate(settings.last_default_render.as_deref()) {
-            set_default(&target.id, "playback");
+            set_default(&target.id, DefaultKind::Playback);
         } else {
             tracing::warn!("cannot restore playback device: no non-CABLE endpoint");
         }
     }
     // Local mute (Linux): the engine restores the real default before dropping its sink; this
-    // covers an engine that could not finish (no WirePlumber answer) or never ran.
+    // covers an engine that could not finish (no WirePlumber answer). It writes only while the
+    // *configured* default is still ours: a late effective one must not override the user's pick.
     #[cfg(target_os = "linux")]
     if !enabled && devices.default_render_is_ours {
-        match devices.render_restore_candidate(settings.last_default_render.as_deref()) {
-            Some(target) => set_default(&target.id, "playback"),
-            None => tracing::warn!("cannot restore playback device: only AudioBridge's own output is left"),
-        }
+        audio::undo_local_mute_default(settings.last_default_render.as_deref());
     }
 }
 
@@ -157,6 +157,11 @@ pub fn supervise(rt: Runtime, commands: Receiver<MainCmd>, windows: Sender<()>) 
     };
     if sh.settings().service_enabled {
         running = start(generation);
+    } else {
+        // A crash after «Выключить» was saved but before the engine undid local mute leaves the
+        // default on our absent sink, and no engine runs to fix it.
+        #[cfg(target_os = "linux")]
+        audio::undo_local_mute_default(sh.settings().last_default_render.as_deref());
     }
     while let Ok(command) = commands.recv() {
         match command {
@@ -177,9 +182,9 @@ pub fn supervise(rt: Runtime, commands: Receiver<MainCmd>, windows: Sender<()>) 
                     sh.apply_request(request);
                 }
             }
-            MainCmd::DefaultDevice { generation: incoming, id, what } => {
+            MainCmd::DefaultDevice { generation: incoming, id, kind } => {
                 if accepts_remote(running.is_some(), generation, incoming) {
-                    set_default(&id, what);
+                    set_default(&id, kind);
                 }
             }
         }

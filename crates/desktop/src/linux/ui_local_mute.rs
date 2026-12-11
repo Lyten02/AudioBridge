@@ -20,17 +20,21 @@ pub(super) fn row(ui: &mut Ui, settings: &Settings, status: &Status) {
     });
 }
 
+/// Only a confirmed takeover claims silence; every other state says what is happening instead.
 fn subtitle(settings: &Settings, status: &Status, state: LocalMuteState) -> &'static str {
     if !settings.local_mute {
         return "Звук компьютера идёт на телефон, а колонки и наушники компьютера молчат";
     }
     match state {
-        LocalMuteState::Active => "Включено: локальный вывод заглушён, звук только на телефоне",
-        LocalMuteState::Manual => "Выход переключён вручную, компьютер снова звучит. Переключите, чтобы вернуть",
+        LocalMuteState::Active => "Включено: колонки и наушники компьютера молчат, звук только на телефоне",
+        LocalMuteState::Engaging => "Переключаю вывод на телефон…",
+        LocalMuteState::Grace => "Телефон отключился — скоро верну звук на устройство…",
+        LocalMuteState::Manual => "Выход выбран вручную — звук идёт на устройство. Переключите, чтобы вернуть",
+        LocalMuteState::Unavailable => "Не получается заглушить компьютер: звуковая система недоступна, пробую снова",
         LocalMuteState::Off | LocalMuteState::Waiting if !settings.pc_audio_enabled => "Ждёт включения «Звук ПК»",
         LocalMuteState::Off | LocalMuteState::Waiting if status.state != ConnState::Connected => {
             "Ждёт подключения телефона"
         }
-        LocalMuteState::Off | LocalMuteState::Waiting => "Включается…",
+        LocalMuteState::Off | LocalMuteState::Waiting => "Переключаю вывод на телефон…",
     }
 }

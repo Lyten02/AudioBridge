@@ -12,6 +12,7 @@ use windows::Win32::Media::Audio::{eCommunications, eConsole, eMultimedia, ERole
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 
 use super::com::Com;
+use crate::endpoints::DefaultKind;
 
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
@@ -31,9 +32,9 @@ unsafe trait IPolicyConfig: windows_core::IUnknown {
     fn SetEndpointVisibility(&self, id: PCWSTR, visible: i32) -> HRESULT;
 }
 
-/// Makes `endpoint_id` the default device of its direction (playback or recording) for all roles
-/// (console, multimedia, communications).
-pub fn set_default_endpoint(endpoint_id: &str) -> Result<()> {
+/// Makes `endpoint_id` the default device of its direction for all roles (console, multimedia,
+/// communications). WASAPI endpoint ids are direction-specific, so `_kind` needs no mapping.
+pub fn set_default_endpoint(endpoint_id: &str, _kind: DefaultKind) -> Result<()> {
     let _com = Com::init();
     let id = HSTRING::from(endpoint_id);
     // SAFETY: COM is initialised on this thread; `id` outlives the calls.

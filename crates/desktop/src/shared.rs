@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[cfg(target_os = "linux")]
 use crate::audio::LocalMuteState;
 use crate::audio::{AudioMsg, AudioSender, Desired, DeviceSummary};
+use crate::endpoints::DefaultKind;
 #[cfg(windows)]
 use crate::cable_install::InstallState;
 use crate::settings::Settings;
@@ -28,7 +29,7 @@ pub enum MainCmd {
     Show,
     Exit,
     SetEnabled(bool),
-    DefaultDevice { generation: u64, id: String, what: &'static str },
+    DefaultDevice { generation: u64, id: String, kind: DefaultKind },
     Remote { generation: u64, request: PcRequest },
 }
 
@@ -305,13 +306,13 @@ impl Shared {
         if on {
             match &d.cable_capture_id {
                 Some(_) if d.default_capture_is_cable => {}
-                Some(id) => self.switch_default_device(id.clone(), "recording"),
+                Some(id) => self.switch_default_device(id.clone(), DefaultKind::Recording),
                 None => tracing::warn!("cannot make the virtual mic the default recording device: no VB-CABLE"),
             }
         } else if d.default_capture_is_cable {
             let remembered = self.settings().last_default_capture;
             match d.capture_restore_candidate(remembered.as_deref()) {
-                Some(target) => self.switch_default_device(target.id.clone(), "recording"),
+                Some(target) => self.switch_default_device(target.id.clone(), DefaultKind::Recording),
                 None => tracing::warn!("the virtual mic is the default recording device and there is nothing to restore"),
             }
         }
@@ -444,13 +445,13 @@ impl Shared {
 
     /// Makes `id` the default playback device again (undoes a VB-CABLE takeover).
     pub fn restore_default_render(&'static self, id: String) {
-        self.switch_default_device(id, "playback");
+        self.switch_default_device(id, DefaultKind::Playback);
     }
 
     /// Makes `id` the default device on the service supervisor, serialized with service shutdown.
-    fn switch_default_device(&'static self, id: String, what: &'static str) {
+    fn switch_default_device(&'static self, id: String, kind: DefaultKind) {
         let generation = self.service_generation.load(Ordering::SeqCst);
-        let _ = self.main_tx.send(MainCmd::DefaultDevice { generation, id, what });
+        let _ = self.main_tx.send(MainCmd::DefaultDevice { generation, id, kind });
     }
 
     #[cfg(windows)]

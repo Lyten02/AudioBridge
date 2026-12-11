@@ -8,6 +8,7 @@
 mod graph;
 mod local_out;
 mod local_policy;
+mod local_streams;
 mod oneshot;
 mod streams;
 mod volume;
@@ -35,9 +36,10 @@ use pw::stream::StreamState;
 use pw::types::ObjectType;
 
 pub use crate::endpoints::DeviceSummary;
+use crate::endpoints::DefaultKind;
 
 use self::graph::Graph;
-use self::local_out::{LocalCtl, LocalOut};
+use self::local_out::{LocalCtl, LocalOut, SinkEvent};
 pub use self::local_policy::LocalMuteState;
 use self::streams::{Capture, CaptureSlot, MicSlot, VirtualMic};
 use self::volume::{PropsUpdate, VolumeWriter};
@@ -67,8 +69,11 @@ pub enum AudioMsg {
     SetMute(bool),
     /// The remembered user playback device (settings): where local mute restores the default.
     LastRender(Option<String>),
-    /// Internal: a local-mute deadline (grace, restore, shutdown) is due.
+    /// Internal: a local-mute deadline (grace, write retry, release, shutdown) is due.
     Wake,
+    /// Internal: an event of local mute's own sink proxy (its generation, the event), delivered
+    /// through the channel so the proxy is never dropped inside its own callback.
+    LocalSink(u64, SinkEvent),
     Shutdown,
 }
 
@@ -98,8 +103,24 @@ pub fn current_devices() -> Option<DeviceSummary> {
 }
 
 /// Makes the node `id` (a `node.name`) the default playback or recording device.
-pub fn set_default_endpoint(id: &str) -> Result<()> {
-    oneshot::set_default(id)
+pub fn set_default_endpoint(id: &str, kind: DefaultKind) -> Result<()> {
+    oneshot::set_default(id, kind)
+}
+
+/// Crash recovery of «Только на телефоне» while the engine is down: if the configured default
+/// sink still names our (absent) `audiobridge_out`, point it at a real sink (`remembered` first)
+/// or clear it. A configured default that isn't ours is never touched.
+pub fn undo_local_mute_default(remembered: Option<&str>) {
+    match oneshot::undo_local_default(remembered) {
+        Ok(oneshot::LocalUndo::NotOurs) => {}
+        Ok(oneshot::LocalUndo::Restored(sink)) => {
+            tracing::info!(component = "local-out", phase = "recover", sink = sink.as_str(), "configured default sink restored");
+        }
+        Ok(oneshot::LocalUndo::Cleared) => {
+            tracing::warn!(component = "local-out", phase = "recover", reason = "no real sink", "configured default sink cleared");
+        }
+        Err(e) => tracing::warn!(component = "local-out", phase = "recover", reason = %e, "configured default sink left as is"),
+    }
 }
 
 pub struct AudioEngine {
@@ -197,10 +218,10 @@ struct Engine {
 }
 
 impl Engine {
-    /// PipeWire went away: the virtual mic is gone with it, and so is the volume.
+    /// PipeWire went away: the virtual mic is gone with it, and so are the volume and local mute.
     fn disconnected(&mut self) {
         self.demand = false;
-        self.local.reconnected();
+        local_out::connection_lost(self);
         self.report(None);
     }
 
@@ -252,6 +273,10 @@ struct Session {
     mic_streaming: bool,
     local: LocalOut,
     lost: Option<String>,
+    /// The latest `core.sync` the graph snapshot waits for (initial registry, new metadata).
+    pending_sync: Option<i32>,
+    /// Registry and `default` metadata fully enumerated since then.
+    ready_since: Option<Instant>,
 }
 
 enum Ev {
@@ -259,9 +284,12 @@ enum Ev {
     Removed(u32),
     LinkActive(u32, bool),
     Meta(String, Option<String>),
-    /// `target.object`/`target.node` of a stream node in the `default` metadata.
-    StreamTarget(u32, Option<String>),
-    LocalSinkFailed(String),
+    /// `target.object`/`target.node` (the key) of a stream node in the `default` metadata.
+    StreamTarget(u32, String, Option<String>),
+    /// Full properties of a playback stream arrived.
+    StreamInfo(u32, local_streams::StreamKind),
+    /// A `core.sync` round trip completed.
+    Synced(i32),
     Props(u32, PropsUpdate),
     MicState(StreamState),
     CaptureState(StreamState),
@@ -353,6 +381,8 @@ fn run_session(engine: Engine, rx: pw::channel::Receiver<AudioMsg>) -> Back {
         mic_streaming: false,
         local: LocalOut::default(),
         lost: None,
+        pending_sync: None,
+        ready_since: None,
     };
     let ctx = Rc::new(Ctx {
         queue: RefCell::new(VecDeque::new()),
@@ -375,11 +405,29 @@ fn run_session(engine: Engine, rx: pw::channel::Receiver<AudioMsg>) -> Back {
         .register();
     let core_listener = core
         .add_listener_local()
+        .done({
+            let post = post.clone();
+            move |id, seq| {
+                if id == pw::core::PW_ID_CORE {
+                    post(Ev::Synced(seq.seq()));
+                }
+            }
+        })
         .error({
             let post = post.clone();
             move |id, _seq, res, message| {
-                if id == pw::core::PW_ID_CORE {
+                if id != pw::core::PW_ID_CORE {
+                    return;
+                }
+                // The client library reports a dead connection as "connection error" (usually
+                // EPIPE; `on_remote_data` in protocol-native). Other core errors answer single
+                // requests (e.g. ENOENT for destroying an object the server already removed):
+                // logged, never worth tearing the session down.
+                let broken = std::io::Error::from_raw_os_error(-res).kind() == std::io::ErrorKind::BrokenPipe;
+                if broken || message == "connection error" {
                     post(Ev::Lost(format!("connection lost ({res}): {message}")));
+                } else {
+                    tracing::warn!("PipeWire core error ({res}): {message}");
                 }
             }
         })
@@ -395,6 +443,11 @@ fn run_session(engine: Engine, rx: pw::channel::Receiver<AudioMsg>) -> Back {
     let _ = tick.update_timer(Some(RETRY), Some(RETRY));
     // The virtual mic exists for the whole connection.
     post(Ev::Tick);
+    // Local mute decides nothing until this round trip has shown the whole registry.
+    match core.sync(0) {
+        Ok(seq) => ctx.inner.borrow_mut().session.pending_sync = Some(seq.seq()),
+        Err(e) => tracing::warn!("PipeWire roundtrip: {e}"),
+    }
 
     mainloop.run();
 
@@ -438,7 +491,11 @@ impl Inner {
     fn handle(&mut self, ev: Ev, ctx: &Rc<Ctx>) {
         let (engine, s) = (&mut self.engine, &mut self.session);
         match ev {
-            Ev::Global(obj) => s.global(obj, ctx),
+            Ev::Global(obj) => {
+                if s.global(obj, ctx) {
+                    engine.local.metadata_reset();
+                }
+            }
             Ev::Removed(id) => {
                 s.graph.remove(id);
                 s.links.remove(&id);
@@ -448,15 +505,29 @@ impl Inner {
                     s.sink = None;
                 }
                 if s.metadata.as_ref().is_some_and(|(mid, _, _)| *mid == id) {
+                    tracing::warn!(component = "local-out", "default metadata removed");
                     s.metadata = None;
+                    s.metadata_reset();
+                    engine.local.metadata_reset();
                 }
             }
             Ev::LinkActive(id, active) => s.graph.set_link_active(id, active),
             Ev::Meta(key, value) => {
                 s.graph.defaults.apply(&key, value.as_deref());
+                if key == local_out::CONFIGURED_SINK {
+                    let configured = s.graph.defaults.configured_sink.as_deref();
+                    tracing::info!(component = "local-out", configured = configured.unwrap_or("-"), "configured default sink event");
+                    engine.local.configured_event(configured);
+                }
             }
-            Ev::StreamTarget(id, value) => s.local.target_changed(id, value.as_deref()),
-            Ev::LocalSinkFailed(reason) => s.local.failed(&reason),
+            Ev::StreamTarget(id, key, value) => s.local.target_changed(id, &key, value.as_deref()),
+            Ev::StreamInfo(id, kind) => s.local.stream_classified(id, kind),
+            Ev::Synced(seq) => {
+                if s.pending_sync == Some(seq) {
+                    s.pending_sync = None;
+                    s.ready_since = Some(Instant::now());
+                }
+            }
             Ev::Props(node, update) => {
                 if let Some(w) = s.sink.as_mut().filter(|w| w.id == node) {
                     w.volume = update.apply(w.volume);
@@ -495,6 +566,7 @@ impl Inner {
             },
             Ev::Msg(AudioMsg::LastRender(sink)) => engine.local.remember(sink),
             Ev::Msg(AudioMsg::Wake) => engine.local.woke(),
+            Ev::Msg(AudioMsg::LocalSink(generation, event)) => local_out::sink_event(s, generation, event),
             // Quits from `refresh` once local mute is undone (restore before destroy).
             Ev::Msg(AudioMsg::Shutdown) => {
                 engine.shutdown = true;
@@ -519,7 +591,7 @@ impl Inner {
             return;
         }
         if engine.shutdown {
-            if local_out::step(engine, s, ctx) {
+            if local_out::step(engine, s) {
                 s.quit();
             }
             return;
@@ -530,7 +602,7 @@ impl Inner {
             (engine.hooks.on_devices)(&summary);
             engine.reported_devices = Some(summary);
         }
-        local_out::step(engine, s, ctx);
+        local_out::step(engine, s);
 
         let default_sink = s.graph.default_sink().map(|(id, _)| id);
         if s.sink.as_ref().map(|w| w.id) != default_sink {
@@ -578,11 +650,12 @@ impl Session {
         }
     }
 
-    fn global(&mut self, obj: GlobalObject<PropertiesBox>, ctx: &Rc<Ctx>) {
+    /// Records a global; returns true when it is a new `default` metadata object.
+    fn global(&mut self, obj: GlobalObject<PropertiesBox>, ctx: &Rc<Ctx>) -> bool {
         let get = |k: &str| obj.props.as_ref().and_then(|p| p.get(k));
         match obj.type_ {
             ObjectType::Node => {
-                self.local.node_added(obj.id, get);
+                local_out::node_global(self, &obj, ctx);
                 let before = self.graph.nodes.len();
                 self.graph.add_node(obj.id, get("node.name"), get("node.description"), get("media.class"));
                 if self.graph.nodes.len() != before {
@@ -595,7 +668,7 @@ impl Session {
                     Ok(link) => link,
                     Err(e) => {
                         tracing::warn!("binding graph link {}: {e}", obj.id);
-                        return;
+                        return false;
                     }
                 };
                 let id = obj.id;
@@ -611,7 +684,7 @@ impl Session {
                     Ok(m) => m,
                     Err(e) => {
                         tracing::warn!("binding the default metadata: {e}");
-                        return;
+                        return false;
                     }
                 };
                 let post = ctx.poster();
@@ -620,18 +693,36 @@ impl Session {
                     .property(move |subject, key, _type, value| {
                         match (subject, key) {
                             (0, Some(key)) => post(Ev::Meta(key.to_owned(), value.map(str::to_owned))),
-                            (id, Some("target.object" | "target.node")) => {
-                                post(Ev::StreamTarget(id, value.map(str::to_owned)))
+                            (id, Some(key @ ("target.object" | "target.node"))) => {
+                                post(Ev::StreamTarget(id, key.to_owned(), value.map(str::to_owned)))
                             }
                             _ => {}
                         }
                         0
                     })
                     .register();
+                if self.metadata.is_some() {
+                    tracing::warn!(component = "local-out", "default metadata replaced");
+                }
                 self.metadata = Some((obj.id, metadata, listener));
+                // Its properties are being enumerated: decide nothing on the old ones meanwhile.
+                self.metadata_reset();
+                match self.core.sync(0) {
+                    Ok(seq) => self.pending_sync = Some(seq.seq()),
+                    Err(e) => tracing::warn!("PipeWire roundtrip: {e}"),
+                }
+                return true;
             }
             _ => {}
         }
+        false
+    }
+
+    /// The `default` metadata object is new or gone: what it said is unknown until enumerated.
+    fn metadata_reset(&mut self) {
+        self.graph.defaults = graph::Defaults::default();
+        self.local.metadata_reset();
+        self.ready_since = None;
     }
 
     fn watch_sink(&self, id: u32, ctx: &Rc<Ctx>) -> Option<SinkWatch> {

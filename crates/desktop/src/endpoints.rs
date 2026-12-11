@@ -12,6 +12,23 @@ pub struct EndpointInfo {
     pub is_cable: bool,
 }
 
+/// Which default a device switch writes: playback or recording. Explicit, because one device
+/// can be both (a PipeWire `Audio/Duplex` node), and a playback restore must never move the mic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefaultKind {
+    Playback,
+    Recording,
+}
+
+impl DefaultKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Playback => "playback",
+            Self::Recording => "recording",
+        }
+    }
+}
+
 /// What the UI and the supervisor need to know about the current device landscape.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeviceSummary {

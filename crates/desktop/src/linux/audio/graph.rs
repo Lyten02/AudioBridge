@@ -17,11 +17,11 @@ pub struct NodeEntry {
 }
 
 impl NodeEntry {
-    fn is_sink(&self) -> bool {
+    pub fn is_sink(&self) -> bool {
         matches!(self.class.as_str(), "Audio/Sink" | "Audio/Duplex")
     }
 
-    fn is_source(&self) -> bool {
+    pub fn is_source(&self) -> bool {
         matches!(self.class.as_str(), "Audio/Source" | "Audio/Source/Virtual" | "Audio/Duplex")
     }
 
@@ -116,6 +116,11 @@ impl Graph {
         self.links.remove(&id);
         self.links.retain(|_, link| link.output != id && link.input != id);
         self.nodes.remove(&id).is_some()
+    }
+
+    /// Nodes linked into `input` (its upstream sides), e.g. app streams playing to a sink.
+    pub fn link_sources(&self, input: u32) -> impl Iterator<Item = u32> + '_ {
+        self.links.values().filter(move |link| link.input == input).map(|link| link.output)
     }
 
     /// A source adapter can stay Streaming without consumption. A persistent passive

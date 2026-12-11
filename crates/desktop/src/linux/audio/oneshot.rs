@@ -1,6 +1,7 @@
 //! Short-lived PipeWire connections for synchronous questions from the service thread: the
-//! current device landscape, and switching the default device (also while the engine is down,
-//! e.g. restoring the user's microphone after AudioBridge was switched off).
+//! current device landscape, switching the default device, and undoing a local-mute default left
+//! behind (also while the engine is down, e.g. restoring the user's microphone after AudioBridge
+//! was switched off).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -13,7 +14,10 @@ use pw::properties::properties;
 use pw::types::ObjectType;
 
 use super::graph::{node_name_json, Graph};
+use super::local_out::{CONFIGURED_SINK, LOCAL_SINK_NAME};
+use super::local_policy::fallback_sink;
 use super::MIC_NODE_NAME;
+use crate::endpoints::DefaultKind;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -151,21 +155,81 @@ pub fn current_devices() -> Result<crate::endpoints::DeviceSummary> {
     with_graph(|graph, _| Ok(graph.summary()))
 }
 
-/// Makes the node named `id` the configured default sink or source (by its media class). Our
-/// virtual mic may be absent (service off or still starting): the session manager applies the
-/// choice as soon as it appears.
-pub fn set_default(id: &str) -> Result<()> {
+/// Makes the node named `id` the configured default of `kind`. An `Audio/Duplex` node can be
+/// either, so the direction is never guessed from its class. Our virtual mic may be absent
+/// (service off or still starting): the session manager applies the choice once it appears.
+pub fn set_default(id: &str, kind: DefaultKind) -> Result<()> {
     with_graph(|graph, metadata| {
         let metadata = metadata.ok_or_else(|| anyhow!("no \"default\" metadata (is WirePlumber running?)"))?;
-        let key = match graph.find(id) {
-            Some((_, n)) if n.class == "Audio/Sink" => "default.configured.audio.sink",
-            Some((_, n)) if n.class.starts_with("Audio/Source") || n.class == "Audio/Duplex" => {
-                "default.configured.audio.source"
-            }
-            None if id == MIC_NODE_NAME => "default.configured.audio.source",
-            _ => bail!("no audio device named {id}"),
-        };
+        let key = default_key(graph, id, kind)?;
         metadata.set_property(0, key, Some("Spa:String:JSON"), Some(&node_name_json(id)));
         Ok(())
     })
+}
+
+fn default_key(graph: &Graph, id: &str, kind: DefaultKind) -> Result<&'static str> {
+    let node = graph.find(id).map(|(_, n)| n);
+    match kind {
+        DefaultKind::Playback if node.is_some_and(|n| n.is_sink()) => Ok(CONFIGURED_SINK),
+        DefaultKind::Recording if node.is_some_and(|n| n.is_source()) || (node.is_none() && id == MIC_NODE_NAME) => {
+            Ok("default.configured.audio.source")
+        }
+        _ => bail!("no {} device named {id}", kind.label()),
+    }
+}
+
+/// What [`undo_local_default`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LocalUndo {
+    /// The configured default sink isn't `audiobridge_out`: left alone.
+    NotOurs,
+    Restored(String),
+    /// No real sink at all: the key was removed instead of naming an absent node.
+    Cleared,
+}
+
+/// If `default.configured.audio.sink` still names `audiobridge_out` (the engine could not
+/// finish, or a crash), points it at a real sink: `remembered` if present, else WirePlumber's
+/// real fallback, else any real sink, else removes the key.
+pub fn undo_local_default(remembered: Option<&str>) -> Result<LocalUndo> {
+    with_graph(|graph, metadata| {
+        if graph.defaults.configured_sink.as_deref() != Some(LOCAL_SINK_NAME) {
+            return Ok(LocalUndo::NotOurs);
+        }
+        let metadata = metadata.ok_or_else(|| anyhow!("no \"default\" metadata (is WirePlumber running?)"))?;
+        let real: Vec<&str> = graph.real_sinks().collect();
+        match fallback_sink(remembered, graph.defaults.sink.as_deref(), &real) {
+            Some(sink) => {
+                metadata.set_property(0, CONFIGURED_SINK, Some("Spa:String:JSON"), Some(&node_name_json(sink)));
+                Ok(LocalUndo::Restored(sink.to_owned()))
+            }
+            None => {
+                metadata.set_property(0, CONFIGURED_SINK, None, None);
+                Ok(LocalUndo::Cleared)
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_written_key_follows_the_requested_direction_not_the_class() {
+        let mut g = Graph::default();
+        g.add_node(40, Some("alsa_output.speakers"), None, Some("Audio/Sink"));
+        g.add_node(41, Some("alsa_input.mic"), None, Some("Audio/Source"));
+        g.add_node(42, Some("usb.headset"), None, Some("Audio/Duplex"));
+        let key = |id, kind| default_key(&g, id, kind).ok();
+        // A duplex device restored as the output never touches the default mic, and vice versa.
+        assert_eq!(key("usb.headset", DefaultKind::Playback), Some("default.configured.audio.sink"));
+        assert_eq!(key("usb.headset", DefaultKind::Recording), Some("default.configured.audio.source"));
+        assert_eq!(key("alsa_output.speakers", DefaultKind::Playback), Some("default.configured.audio.sink"));
+        assert_eq!(key("alsa_output.speakers", DefaultKind::Recording), None);
+        assert_eq!(key("alsa_input.mic", DefaultKind::Playback), None);
+        assert_eq!(key(MIC_NODE_NAME, DefaultKind::Recording), Some("default.configured.audio.source"));
+        assert_eq!(key(MIC_NODE_NAME, DefaultKind::Playback), None);
+        assert_eq!(key("gone", DefaultKind::Playback), None);
+    }
 }
