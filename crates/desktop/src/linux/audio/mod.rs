@@ -328,6 +328,8 @@ impl Engine {
 struct SinkWatch {
     id: u32,
     volume: Option<Volume>,
+    /// Last reported `monitor.channel-volumes` (`None` until a `Props` carries it).
+    monitor_volumes: Option<bool>,
     /// Warned that this output's monitor carries its volume (`monitor.channel-volumes`).
     monitor_warned: bool,
     _listener: NodeListener,
@@ -630,16 +632,11 @@ impl Inner {
             Ev::Props(node, update) => {
                 if let Some(w) = s.sink.as_mut().filter(|w| w.id == node) {
                     w.volume = update.apply(w.volume);
-                    // Mode off the loopback records this sink's monitor; a post-fader one (other
-                    // virtual sinks; hardware outputs default to `false`) passes the PC volume
-                    // and mute on to the phone. Its properties are not ours to change.
-                    let captured = s.graph.default_sink().is_some_and(|(id, _)| id == node);
-                    if update.monitor_volumes == Some(true) && captured && !w.monitor_warned {
-                        w.monitor_warned = true;
-                        let name = s.graph.nodes.get(&node).map_or("-", |n| n.name.as_str());
-                        tracing::warn!(sink = name, "this output's monitor follows its volume (monitor.channel-volumes=true): the phone gets the PC volume and mute too");
+                    if update.monitor_volumes.is_some() {
+                        w.monitor_volumes = update.monitor_volumes;
                     }
                 }
+                s.warn_post_fader();
             }
             Ev::MicState(state) => {
                 tracing::debug!("virtual mic: {state:?}");
@@ -681,6 +678,8 @@ impl Inner {
                 engine.local.stop();
             }
             Ev::Lost(reason) => {
+                // Before teardown: no queued write may reach a stale id meanwhile.
+                engine.writer.invalidate();
                 s.lost = Some(reason);
                 s.quit();
             }
@@ -775,6 +774,7 @@ impl Inner {
             tracing::info!("loopback stopped");
         }
 
+        s.warn_post_fader();
         engine.demand = s.graph.mic_demand(s.mic_streaming);
         let volume = s.sink.as_ref().and_then(|w| w.volume);
         engine.report(volume);
@@ -785,6 +785,21 @@ impl Session {
     fn quit(&self) {
         if let Some(l) = self.mainloop.upgrade() {
             l.quit();
+        }
+    }
+
+    /// Warns once when the PC output is the default (mode off the loopback records its monitor)
+    /// and its monitor is post-fader (`monitor.channel-volumes=true`; other virtual sinks,
+    /// hardware outputs default to `false`): the phone then gets the PC volume and mute too.
+    /// Checked on `Props` and on every refresh, so leaving local mute back to this output warns
+    /// without a new `Props`. Its properties are not ours to change.
+    fn warn_post_fader(&mut self) {
+        let default_sink = self.graph.default_sink().map(|(id, _)| id);
+        let Some(w) = self.sink.as_mut() else { return };
+        if default_sink == Some(w.id) && w.monitor_volumes == Some(true) && !w.monitor_warned {
+            w.monitor_warned = true;
+            let name = self.graph.nodes.get(&w.id).map_or("-", |n| n.name.as_str());
+            tracing::warn!(sink = name, "this output's monitor follows its volume (monitor.channel-volumes=true): the phone gets the PC volume and mute too");
         }
     }
 
@@ -896,7 +911,7 @@ impl Session {
             })
             .register();
         node.subscribe_params(&[ParamType::Props]);
-        Some(SinkWatch { id, volume: None, monitor_warned: false, _listener: listener, _node: node })
+        Some(SinkWatch { id, volume: None, monitor_volumes: None, monitor_warned: false, _listener: listener, _node: node })
     }
 }
 
