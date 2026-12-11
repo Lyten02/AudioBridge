@@ -201,6 +201,23 @@ impl LocalPolicy {
         }
     }
 
+    /// The real output the PC volume controls («Громкость компьютера», its mute, `PcState`):
+    /// the effective default, unless that is our `audiobridge_out`; then the output a release
+    /// would bring back (the restore target or the remembered one if present, else the first real
+    /// sink), so a level set while the mode is on is the one heard after it. Never ours: nobody
+    /// hears it, and its level must not reach the phone. `None` without a real sink.
+    pub fn volume_sink<'a>(&'a self, effective: Option<&'a str>, real: &[&'a str]) -> Option<&'a str> {
+        if effective != Some(LOCAL_SINK_NAME) {
+            return effective;
+        }
+        self.preferred().into_iter().flatten().find(|p| real.contains(p)).or(real.first().copied())
+    }
+
+    /// Restore candidates in order: the live snapshot or the user's later pick, then settings'.
+    fn preferred(&self) -> [Option<&str>; 2] {
+        [self.restore_to.as_deref(), self.remembered.as_deref()]
+    }
+
     /// Nothing left to undo (or the release gave up): the shutdown may finish.
     pub fn settled(&self, obs: &Observed, now: Instant) -> bool {
         if obs.sink_held {
@@ -365,7 +382,7 @@ impl LocalPolicy {
     /// real fallback, else any real sink. A fallback waits until `settle` (if given) so a
     /// remembered sink that is still being announced isn't skipped.
     fn restore_target(&self, obs: &Observed, settle: Option<Instant>, now: Instant) -> Result<Option<String>, Instant> {
-        let preferred = [self.restore_to.as_deref(), self.remembered.as_deref()];
+        let preferred = self.preferred();
         if let Some(found) = preferred.into_iter().flatten().find(|p| obs.real_sinks.contains(p)) {
             return Ok(Some(found.to_owned()));
         }

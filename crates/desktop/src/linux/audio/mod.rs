@@ -1,8 +1,10 @@
 //! Audio engine (Linux): one thread runs a PipeWire main loop. It keeps the virtual microphone
 //! node alive, captures the default sink's monitor while the phone wants PC audio, follows the
-//! default sink's volume, runs the «Только на телефоне» mode (`local_out` + `local_policy`), and
-//! reports devices, mic demand, volume and that mode through [`Hooks`]. Every input is an event
-//! (registry, metadata, params, stream states, commands); nothing is polled.
+//! PC output's volume (the default sink, or the real output while local mute holds the default;
+//! never what reaches the phone), runs the «Только на телефоне» mode (`local_out` +
+//! `local_policy`), and reports devices, mic demand, volume and that mode through [`Hooks`].
+//! Every input is an event (registry, metadata, params, stream states, commands); nothing is
+//! polled.
 //! If PipeWire goes away the engine reconnects every [`RETRY`].
 
 mod graph;
@@ -321,7 +323,7 @@ impl Engine {
     }
 }
 
-/// The default sink, bound to follow its `Props` (volume, mute).
+/// The PC output ([`Session::volume_sink`]), bound to follow its `Props` (volume, mute).
 struct SinkWatch {
     id: u32,
     volume: Option<Volume>,
@@ -716,8 +718,11 @@ impl Inner {
 
         // Never bound: our node right after its destroy, still the default in the registry cache.
         let default_sink = s.graph.default_sink().map(|(id, _)| id).filter(|id| !s.local.destroying(*id));
-        if s.sink.as_ref().map(|w| w.id) != default_sink {
-            s.sink = default_sink.and_then(|id| s.watch_sink(id, ctx));
+        let volume_sink = s.volume_sink(&engine.local);
+        if s.sink.as_ref().map(|w| w.id) != volume_sink {
+            let name = volume_sink.and_then(|id| s.graph.nodes.get(&id)).map_or("-", |n| n.name.as_str());
+            tracing::info!(sink = name, "PC volume follows this output");
+            s.sink = volume_sink.and_then(|id| s.watch_sink(id, ctx));
         }
 
         if s.mic.is_none() && !s.mic_failed {
@@ -840,12 +845,21 @@ impl Session {
         self.ready_since = None;
     }
 
+    /// The real output whose volume/mute the PC volume control reads and writes: the default
+    /// sink, or while it is our `audiobridge_out` the output local mute will restore.
+    fn volume_sink(&self, local: &LocalCtl) -> Option<u32> {
+        let real: Vec<&str> = self.graph.real_sinks().collect();
+        let effective = self.graph.default_sink().map(|(_, n)| n.name.as_str());
+        let name = local.volume_sink(effective, &real)?;
+        self.graph.find(name).map(|(id, _)| id).filter(|id| !self.local.destroying(*id))
+    }
+
     fn watch_sink(&self, id: u32, ctx: &Rc<Ctx>) -> Option<SinkWatch> {
         let global = self.globals.get(&id)?;
         let node: Node = match self.registry.bind(global) {
             Ok(n) => n,
             Err(e) => {
-                tracing::warn!("binding the default sink: {e}");
+                tracing::warn!("binding the PC output for its volume: {e}");
                 return None;
             }
         };

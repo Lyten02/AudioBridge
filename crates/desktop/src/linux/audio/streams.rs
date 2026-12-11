@@ -92,6 +92,9 @@ impl Capture {
                 *pw::keys::MEDIA_ROLE => "Music",
                 *pw::keys::STREAM_CAPTURE_SINK => "true",
                 "state.restore-target" => "false",
+                // Nor restore a volume once saved for "AudioBridge" capture streams (a mixer
+                // drag, an old build): the phone must get the PC audio at unity gain.
+                "state.restore-props" => "false",
                 *pw::keys::NODE_NAME => "audiobridge_capture",
                 *pw::keys::NODE_DESCRIPTION => "AudioBridge: звук компьютера → телефон",
                 *pw::keys::NODE_LATENCY => LATENCY,
