@@ -172,10 +172,9 @@ pub fn set_default(id: &str, kind: DefaultKind) -> Result<()> {
 }
 
 fn default_key(graph: &Graph, id: &str, kind: DefaultKind) -> Result<&'static str> {
-    let node = graph.find(id).map(|(_, n)| n);
     match kind {
-        DefaultKind::Playback if node.is_some_and(|n| n.is_sink()) => Ok(CONFIGURED_SINK),
-        DefaultKind::Recording if node.is_some_and(|n| n.is_source()) || (node.is_none() && id == MIC_NODE_NAME) => {
+        DefaultKind::Playback if graph.find_sink(id).is_some() => Ok(CONFIGURED_SINK),
+        DefaultKind::Recording if graph.find_source(id).is_some() || id == MIC_NODE_NAME => {
             Ok("default.configured.audio.source")
         }
         _ => bail!("no {} device named {id}", kind.label()),

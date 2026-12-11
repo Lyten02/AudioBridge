@@ -41,7 +41,7 @@ pub use crate::endpoints::DeviceSummary;
 use crate::endpoints::DefaultKind;
 
 use self::graph::Graph;
-use self::local_out::{LocalCtl, LocalOut, SinkEvent};
+use self::local_out::{LocalCtl, LocalOut, SinkEvent, LOCAL_SINK_NAME};
 pub use self::local_policy::LocalMuteState;
 use self::streams::{Capture, CaptureSlot, MicSlot, VirtualMic};
 use self::volume::{PropsUpdate, VolumeWriter};
@@ -303,6 +303,7 @@ impl Engine {
     /// PipeWire went away: the virtual mic is gone with it, and so are the volume and local mute.
     fn disconnected(&mut self) {
         self.demand = false;
+        self.writer.invalidate();
         local_out::connection_lost(self);
         self.report(None);
     }
@@ -327,6 +328,8 @@ impl Engine {
 struct SinkWatch {
     id: u32,
     volume: Option<Volume>,
+    /// Warned that this output's monitor carries its volume (`monitor.channel-volumes`).
+    monitor_warned: bool,
     _listener: NodeListener,
     _node: Node,
 }
@@ -589,6 +592,8 @@ impl Inner {
                 s.globals.remove(&id);
                 s.local.removed(id);
                 if s.sink.as_ref().is_some_and(|w| w.id == id) {
+                    // Its id may be reused: requests still queued for it must not reach the next node.
+                    engine.writer.invalidate();
                     s.sink = None;
                 }
                 if s.metadata.as_ref().is_some_and(|(mid, _, _)| *mid == id) {
@@ -625,6 +630,15 @@ impl Inner {
             Ev::Props(node, update) => {
                 if let Some(w) = s.sink.as_mut().filter(|w| w.id == node) {
                     w.volume = update.apply(w.volume);
+                    // Mode off the loopback records this sink's monitor; a post-fader one (other
+                    // virtual sinks; hardware outputs default to `false`) passes the PC volume
+                    // and mute on to the phone. Its properties are not ours to change.
+                    let captured = s.graph.default_sink().is_some_and(|(id, _)| id == node);
+                    if update.monitor_volumes == Some(true) && captured && !w.monitor_warned {
+                        w.monitor_warned = true;
+                        let name = s.graph.nodes.get(&node).map_or("-", |n| n.name.as_str());
+                        tracing::warn!(sink = name, "this output's monitor follows its volume (monitor.channel-volumes=true): the phone gets the PC volume and mute too");
+                    }
                 }
             }
             Ev::MicState(state) => {
@@ -720,9 +734,17 @@ impl Inner {
         let default_sink = s.graph.default_sink().map(|(id, _)| id).filter(|id| !s.local.destroying(*id));
         let volume_sink = s.volume_sink(&engine.local);
         if s.sink.as_ref().map(|w| w.id) != volume_sink {
-            let name = volume_sink.and_then(|id| s.graph.nodes.get(&id)).map_or("-", |n| n.name.as_str());
-            tracing::info!(sink = name, "PC volume follows this output");
+            engine.writer.invalidate();
+            let had = s.sink.take().is_some();
             s.sink = volume_sink.and_then(|id| s.watch_sink(id, ctx));
+            match &s.sink {
+                Some(w) => {
+                    let name = s.graph.nodes.get(&w.id).map_or("-", |n| n.name.as_str());
+                    tracing::info!(sink = name, "PC volume follows this output");
+                }
+                None if had && volume_sink.is_none() => tracing::info!(sink = "-", "PC volume follows this output"),
+                None => {}
+            }
         }
 
         if s.mic.is_none() && !s.mic_failed {
@@ -848,10 +870,9 @@ impl Session {
     /// The real output whose volume/mute the PC volume control reads and writes: the default
     /// sink, or while it is our `audiobridge_out` the output local mute will restore.
     fn volume_sink(&self, local: &LocalCtl) -> Option<u32> {
-        let real: Vec<&str> = self.graph.real_sinks().collect();
-        let effective = self.graph.default_sink().map(|(_, n)| n.name.as_str());
-        let name = local.volume_sink(effective, &real)?;
-        self.graph.find(name).map(|(id, _)| id).filter(|id| !self.local.destroying(*id))
+        self.graph
+            .volume_sink(self.ready_since.is_some(), |real| local.volume_sink(Some(LOCAL_SINK_NAME), real))
+            .filter(|id| !self.local.destroying(*id))
     }
 
     fn watch_sink(&self, id: u32, ctx: &Rc<Ctx>) -> Option<SinkWatch> {
@@ -875,7 +896,7 @@ impl Session {
             })
             .register();
         node.subscribe_params(&[ParamType::Props]);
-        Some(SinkWatch { id, volume: None, _listener: listener, _node: node })
+        Some(SinkWatch { id, volume: None, monitor_warned: false, _listener: listener, _node: node })
     }
 }
 

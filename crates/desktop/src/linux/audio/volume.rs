@@ -1,18 +1,25 @@
-//! Volume of the default sink. Reading: the node's `Props` param (PipeWire pushes every change,
+//! Volume of the PC output ([`super::Session`]'s volume sink: the default sink, or while local
+//! mute holds the default the real output it restores). Reading: the node's `Props` param (PipeWire pushes every change,
 //! from us, the desktop's mixer or media keys). Writing: `wpctl`, which goes through
 //! WirePlumber's mixer API and so updates hardware routes the same way every desktop mixer does.
 
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use audiobridge_core::proto::MAX_LEVEL;
 use audiobridge_core::session::Volume;
 use pipewire::spa::pod::deserialize::PodDeserializer;
 use pipewire::spa::pod::{Pod, Value, ValueArray};
-use pipewire::spa::sys::{SPA_PROP_channelVolumes, SPA_PROP_mute};
+use pipewire::spa::sys::{SPA_PROP_channelVolumes, SPA_PROP_mute, SPA_PROP_params};
 
-/// Volume and mute from a `Props` param. `None` if it carries neither (partial updates).
+/// The audioconvert parameter that makes a sink's monitor carry its volume and mute.
+const MONITOR_CHANNEL_VOLUMES: &str = "monitor.channel-volumes";
+
+/// Volume, mute and the monitor mode from a `Props` param. `None` if it carries none of them
+/// (partial updates).
 pub fn parse_props(pod: &Pod) -> Option<PropsUpdate> {
     let (_, value) = PodDeserializer::deserialize_any_from(pod.as_bytes()).ok()?;
     let Value::Object(object) = value else { return None };
@@ -23,16 +30,26 @@ pub fn parse_props(pod: &Pod) -> Option<PropsUpdate> {
                 update.level = Some(level_from_linear(v.iter().copied().fold(0.0, f32::max)));
             }
             (key, Value::Bool(m)) if key == SPA_PROP_mute => update.muted = Some(m),
+            // `params` is a struct of key/value pairs: [String key, value, String key, value, ...].
+            (key, Value::Struct(fields)) if key == SPA_PROP_params => {
+                update.monitor_volumes = fields.as_chunks::<2>().0.iter().find_map(|pair| match pair {
+                    [Value::String(k), Value::Bool(v)] if k == MONITOR_CHANNEL_VOLUMES => Some(*v),
+                    _ => None,
+                });
+            }
             _ => {}
         }
     }
-    (update.level.is_some() || update.muted.is_some()).then_some(update)
+    (update.level.is_some() || update.muted.is_some() || update.monitor_volumes.is_some()).then_some(update)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PropsUpdate {
     pub level: Option<u8>,
     pub muted: Option<bool>,
+    /// `monitor.channel-volumes`: the sink's monitor (what the loopback captures) follows its
+    /// volume and mute. PipeWire's default for hardware outputs is `false`.
+    pub monitor_volumes: Option<bool>,
 }
 
 impl PropsUpdate {
@@ -50,35 +67,59 @@ pub fn level_from_linear(linear: f32) -> u8 {
     (linear.max(0.0).cbrt() * 100.0).round().min(f32::from(MAX_LEVEL)) as u8
 }
 
+/// One `wpctl` call; `generation` is the [`VolumeWriter`] target it was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Op {
-    Level(u32, u8),
-    Mute(u32, bool),
+    Level { generation: u64, node: u32, level: u8 },
+    Mute { generation: u64, node: u32, muted: bool },
 }
 
 /// Runs `wpctl` off the PipeWire thread; a dragged slider's burst collapses to the latest value.
+///
+/// `wpctl` (WirePlumber 0.5) addresses nodes only by their global id, which PipeWire reuses once
+/// a node is gone. Every request carries the writer's generation; [`Self::invalidate`] (the
+/// watched output was removed or replaced, the connection dropped) makes every request still
+/// queued stale, and the thread checks it right before it starts each `wpctl`. What remains is
+/// one already running `wpctl` racing the node's removal: then it fails or, if the server reused
+/// the id within those milliseconds, reaches the new node once.
 pub struct VolumeWriter {
     tx: Option<Sender<Op>>,
+    generation: Arc<AtomicU64>,
     join: Option<JoinHandle<()>>,
 }
 
 impl VolumeWriter {
     pub fn spawn() -> Self {
         let (tx, rx) = mpsc::channel();
-        match std::thread::Builder::new().name("volume-writer".into()).spawn(move || write_loop(&rx)) {
-            Ok(join) => Self { tx: Some(tx), join: Some(join) },
+        let generation = Arc::new(AtomicU64::new(0));
+        let current = generation.clone();
+        let spawned = std::thread::Builder::new()
+            .name("volume-writer".into())
+            .spawn(move || write_loop(&rx, &current, wpctl));
+        match spawned {
+            Ok(join) => Self { tx: Some(tx), generation, join: Some(join) },
             Err(e) => {
                 tracing::warn!("volume writer thread: {e}; PC volume control disabled");
-                Self { tx: None, join: None }
+                Self { tx: None, generation, join: None }
             }
         }
     }
 
     pub fn set_level(&self, node: u32, level: u8) {
-        self.send(Op::Level(node, level.min(MAX_LEVEL)));
+        self.send(Op::Level { generation: self.current(), node, level: level.min(MAX_LEVEL) });
     }
 
     pub fn set_mute(&self, node: u32, muted: bool) {
-        self.send(Op::Mute(node, muted));
+        self.send(Op::Mute { generation: self.current(), node, muted });
+    }
+
+    /// The target node changed or went away: requests not yet started are dropped.
+    pub fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn current(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
     }
 
     fn send(&self, op: Op) {
@@ -90,6 +131,7 @@ impl VolumeWriter {
 
 impl Drop for VolumeWriter {
     fn drop(&mut self) {
+        self.invalidate();
         drop(self.tx.take());
         if let Some(join) = self.join.take() {
             let _ = join.join();
@@ -97,21 +139,28 @@ impl Drop for VolumeWriter {
     }
 }
 
-fn write_loop(rx: &Receiver<Op>) {
+fn write_loop(rx: &Receiver<Op>, generation: &AtomicU64, mut run: impl FnMut(&[&str])) {
     while let Ok(first) = rx.recv() {
         let mut level = None;
         let mut mute = None;
         for op in std::iter::once(first).chain(rx.try_iter()) {
             match op {
-                Op::Level(node, l) => level = Some((node, l)),
-                Op::Mute(node, m) => mute = Some((node, m)),
+                Op::Level { .. } => level = Some(op),
+                Op::Mute { .. } => mute = Some(op),
             }
         }
-        if let Some((node, l)) = level {
-            wpctl(&["set-volume", &node.to_string(), &format!("{:.2}", f32::from(l) / 100.0)]);
-        }
-        if let Some((node, m)) = mute {
-            wpctl(&["set-mute", &node.to_string(), if m { "1" } else { "0" }]);
+        for op in [level, mute].into_iter().flatten() {
+            let (op_generation, node, command, value) = match op {
+                Op::Level { generation, node, level } => {
+                    (generation, node, "set-volume", format!("{:.2}", f32::from(level) / 100.0))
+                }
+                Op::Mute { generation, node, muted } => (generation, node, "set-mute", u8::from(muted).to_string()),
+            };
+            if op_generation != generation.load(Ordering::SeqCst) {
+                tracing::debug!(node, "volume request dropped: its output was removed or replaced");
+                continue;
+            }
+            run(&[command, &node.to_string(), &value]);
         }
     }
 }
@@ -145,8 +194,42 @@ mod tests {
     #[test]
     fn partial_props_updates_keep_the_other_half() {
         let before = Some(Volume { level: 40, muted: false });
-        assert_eq!(PropsUpdate { level: None, muted: Some(true) }.apply(before), Some(Volume { level: 40, muted: true }));
-        assert_eq!(PropsUpdate { level: Some(70), muted: None }.apply(before), Some(Volume { level: 70, muted: false }));
-        assert_eq!(PropsUpdate { level: None, muted: Some(true) }.apply(None), None);
+        let update = |level, muted| PropsUpdate { level, muted, monitor_volumes: None };
+        assert_eq!(update(None, Some(true)).apply(before), Some(Volume { level: 40, muted: true }));
+        assert_eq!(update(Some(70), None).apply(before), Some(Volume { level: 70, muted: false }));
+        assert_eq!(update(None, Some(true)).apply(None), None);
+    }
+
+    fn run_queued(ops: &[Op], generation: u64) -> Vec<String> {
+        let (tx, rx) = mpsc::channel();
+        for op in ops {
+            tx.send(*op).unwrap();
+        }
+        drop(tx);
+        let mut ran = Vec::new();
+        write_loop(&rx, &AtomicU64::new(generation), |args| ran.push(args.join(" ")));
+        ran
+    }
+
+    #[test]
+    fn requests_queued_for_a_removed_or_replaced_output_never_run() {
+        // Queued for node 41 (generation 0); node 41 was removed, the id reused by a mic, and
+        // the writer invalidated before the thread got to them.
+        let stale = [
+            Op::Level { generation: 0, node: 41, level: 70 },
+            Op::Mute { generation: 0, node: 41, muted: true },
+        ];
+        assert!(run_queued(&stale, 1).is_empty());
+        // A request for the new target (generation 1) after the stale ones still runs.
+        let mut ops = stale.to_vec();
+        ops.push(Op::Level { generation: 1, node: 45, level: 30 });
+        assert_eq!(run_queued(&ops, 1), ["set-volume 45 0.30"]);
+        // Nothing invalidated: the burst collapses to the latest level and mute.
+        let ops = [
+            Op::Level { generation: 2, node: 41, level: 10 },
+            Op::Mute { generation: 2, node: 41, muted: true },
+            Op::Level { generation: 2, node: 41, level: 81 },
+        ];
+        assert_eq!(run_queued(&ops, 2), ["set-volume 41 0.81", "set-mute 41 1"]);
     }
 }
