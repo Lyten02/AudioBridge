@@ -98,6 +98,7 @@ impl World {
                     self.present = false;
                     self.in_use = false;
                 }
+                Resync => {}
             }
         }
         self.log.extend(plan.actions.iter().cloned());
@@ -245,7 +246,7 @@ fn unechoed_writes_are_resent_with_a_backoff() {
     assert_eq!(plan.actions, [resend(1)]);
     assert_eq!(plan.wake_at, Some(w.at(3_000)));
     assert!(w.plan_at(ON, 2_999).actions.is_empty());
-    assert_eq!(w.plan_at(ON, 3_000).actions, [resend(2)]);
+    assert_eq!(w.plan_at(ON, 3_000).actions, [Resync], "the resend went unechoed too: re-read");
     w.inflight.truncate(1);
     w.echo();
     w.rescan();
@@ -534,4 +535,77 @@ fn reconnect_recreates_the_sink_without_a_false_manual_override() {
     let plan = w.plan_at(ON, 150);
     assert_eq!(plan.actions, [CreateSink]);
     assert_eq!(w.settle(ON, 200).state, LocalMuteState::Active);
+}
+
+#[test]
+fn an_applied_takeover_without_an_echo_is_confirmed_by_a_resync() {
+    let mut w = World::new(Some(SPEAKERS));
+    w.plan_at(ON, 0);
+    w.announce();
+    assert_eq!(w.plan_at(ON, 0).actions, [write(OUT)]);
+    // The server applied it, but the notification never reached us; a resend of the same value
+    // is not echoed either.
+    w.inflight.clear();
+    w.configured = Some(OUT.to_owned());
+    w.rescan();
+    assert_eq!(w.plan_at(ON, 1_000).actions, [WriteDefault { sink: Some(OUT.to_owned()), attempt: 1 }]);
+    w.inflight.clear();
+    assert_eq!(w.plan_at(ON, 2_000).state, LocalMuteState::Engaging);
+    assert_eq!(w.plan_at(ON, 3_000).actions, [Resync]);
+    // The shell binds the metadata afresh: its initial values arrive after a reset.
+    w.policy.graph_reset();
+    w.graph = GraphStatus::Syncing;
+    w.policy.configured_event(Some(OUT));
+    w.graph = GraphStatus::Ready(w.at(3_050));
+    let plan = w.plan_at(ON, 3_050);
+    assert_eq!((plan.actions.as_slice(), plan.state), ([].as_slice(), LocalMuteState::Active));
+    assert!(plan.unpin);
+}
+
+#[test]
+fn a_restore_lost_at_the_timeout_never_overwrites_a_later_manual_pick() {
+    let mut w = active_world();
+    let off = with(|i| i.local_mute = false);
+    assert_eq!(w.plan_at(off, 0).actions, [write(SPEAKERS)]);
+    w.inflight.clear(); // the restore's echo is lost; WirePlumber keeps our sink
+    assert!(w.plan_at(off, 1_500).actions.contains(&DestroySink(DestroyReason::Timeout)));
+    w.inflight.clear(); // the resend is lost as well
+    // The user picks HDMI in the panel.
+    w.set_external(Some(HDMI));
+    w.rescan();
+    for ms in [2_500, 4_000, 8_000, 20_000] {
+        let plan = w.plan_at(off, ms);
+        assert!(plan.actions.is_empty(), "at {ms} ms: {:?}", plan.actions);
+    }
+    assert_eq!(w.configured.as_deref(), Some(HDMI));
+}
+
+#[test]
+fn a_users_pick_drops_a_pending_restore_before_the_timeout() {
+    let mut w = active_world();
+    let off = with(|i| i.local_mute = false);
+    assert_eq!(w.plan_at(off, 0).actions, [write(SPEAKERS)]);
+    w.inflight.clear();
+    w.set_external(Some(HDMI));
+    w.rescan();
+    for ms in [1_000, 3_000, 10_000] {
+        assert!(!w.plan_at(off, ms).actions.iter().any(|a| matches!(a, WriteDefault { .. } | Resync)), "at {ms} ms");
+    }
+}
+
+#[test]
+fn clearing_every_default_while_active_is_not_left_active() {
+    let mut w = active_world();
+    // `(0, NULL, NULL, NULL)`: the shell drops its cached defaults and reports the removal.
+    w.configured = None;
+    w.effective = None;
+    w.policy.configured_event(None);
+    let plan = w.plan_at(ON, 100);
+    assert_ne!(plan.state, LocalMuteState::Active);
+    assert!(!plan.unpin);
+    // WirePlumber publishes only a new effective default.
+    w.effective = Some(SPEAKERS.to_owned());
+    let plan = w.plan_at(ON, 200);
+    assert_ne!(plan.state, LocalMuteState::Active);
+    assert!(!plan.unpin);
 }

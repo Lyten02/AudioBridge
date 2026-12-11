@@ -4,7 +4,9 @@
 //! - active only while local_mute && service && pc_audio && connected (plus a 3 s grace after the
 //!   phone drops), and nothing is decided before the graph's initial snapshot is complete;
 //! - every `default.configured.audio.sink` write is matched with its own echo, so a late echo of
-//!   ours is never taken for the user's choice; unechoed writes are resent with a backoff;
+//!   ours is never taken for the user's choice; unechoed writes are resent once, then the metadata is re-read (a
+//!   value the server already holds is never echoed again); a foreign value or a release timeout
+//!   drops a pending restore so it is never written over the user's later pick;
 //! - release restores the real default (the live one seen right before taking over) first and
 //!   destroys the sink only once the default and the app links left it (or after a timeout);
 //! - a manual switch to another sink is respected until local_mute/pc_audio toggles or the phone
@@ -82,6 +84,10 @@ pub enum Action {
     /// to clear the key. `attempt` > 0 resends a write whose echo never came.
     WriteDefault { sink: Option<String>, attempt: u32 },
     DestroySink(DestroyReason),
+    /// Re-read the `default` metadata from scratch (a fresh bind enumerates every key): a write
+    /// the server already holds is not echoed again, so a lost notification would never be
+    /// confirmed by resending. The shell then calls [`LocalPolicy::graph_reset`].
+    Resync,
 }
 
 /// The mode as the UI shows it.
@@ -184,6 +190,9 @@ impl LocalPolicy {
         if own.is_some() {
             return;
         }
+        // The user's own choice supersedes a restore still waiting for its echo: resending it
+        // would write the old output over the new one.
+        self.writes.retain(|w| w.sink.as_deref() == Some(LOCAL_SINK_NAME));
         if let Some(sink) = value {
             self.restore_to = Some(sink.to_owned());
         }
@@ -345,6 +354,8 @@ impl LocalPolicy {
             plan.actions.push(Action::DestroySink(DestroyReason::Released));
         } else if now >= deadline {
             plan.actions.push(Action::DestroySink(DestroyReason::Timeout));
+            // A restore never echoed is stale now: re-decided from what the graph shows next.
+            self.writes.clear();
         } else {
             plan.wake(Some(deadline));
         }
@@ -380,7 +391,12 @@ impl LocalPolicy {
         }
         last.attempt += 1;
         last.at = now;
-        plan.actions.push(Action::WriteDefault { sink: last.sink.clone(), attempt: last.attempt });
+        if last.attempt > 1 {
+            // The resend went unechoed too: the server may hold the value already.
+            plan.actions.push(Action::Resync);
+        } else {
+            plan.actions.push(Action::WriteDefault { sink: last.sink.clone(), attempt: last.attempt });
+        }
         plan.wake(Some(now + retry_delay(last.attempt)));
     }
 }

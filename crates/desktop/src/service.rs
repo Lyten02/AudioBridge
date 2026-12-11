@@ -131,7 +131,7 @@ fn restore_devices(enabled: bool) {
     // *configured* default is still ours: a late effective one must not override the user's pick.
     #[cfg(target_os = "linux")]
     if !enabled && devices.default_render_is_ours {
-        audio::undo_local_mute_default(settings.last_default_render.as_deref());
+        let _ = audio::undo_local_mute_default(settings.last_default_render.as_deref());
     }
 }
 
@@ -161,7 +161,9 @@ pub fn supervise(rt: Runtime, commands: Receiver<MainCmd>, windows: Sender<()>) 
         // A crash after «Выключить» was saved but before the engine undid local mute leaves the
         // default on our absent sink, and no engine runs to fix it.
         #[cfg(target_os = "linux")]
-        audio::undo_local_mute_default(sh.settings().last_default_render.as_deref());
+        // WirePlumber may not have published the defaults yet at login: asked again in the
+        // background while the service stays off.
+        audio::recover_local_mute_default(sh.settings().last_default_render.clone(), || !shared().settings().service_enabled);
     }
     while let Ok(command) = commands.recv() {
         match command {

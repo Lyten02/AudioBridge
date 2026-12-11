@@ -7,6 +7,8 @@
 
 use std::collections::BTreeMap;
 
+use super::local_out::LOCAL_SINK_NAME;
+
 /// After this many unpin rounds in one activation a stream is left alone: another client keeps
 /// pinning it again, and fighting it would flood the metadata.
 const MAX_UNPIN_ROUNDS: u8 = 3;
@@ -136,6 +138,11 @@ impl Streams {
         }
     }
 
+    /// Every key of subject `id` was cleared at once (`(id, NULL, NULL, NULL)`).
+    pub fn clear_subject(&mut self, id: u32) {
+        self.targets.remove(&id);
+    }
+
     /// The `default` metadata object was replaced: its targets are unknown until enumerated.
     pub fn clear_targets(&mut self) {
         self.targets.clear();
@@ -150,16 +157,16 @@ impl Streams {
     }
 
     /// The keys to delete now: set, not "follow the default" (`-1`), not naming our sink
-    /// (`ours`), not already being deleted, on classified real apps only.
-    pub fn unpin(&mut self, ours: impl Fn(&str) -> bool) -> Vec<Unpin> {
+    /// (`ours`, asked per key), not already being deleted, on classified real apps only.
+    pub fn unpin(&mut self, ours: impl Fn(TargetKey, &str) -> bool) -> Vec<Unpin> {
         let mut steps = Vec::new();
         for (&id, targets) in &mut self.targets {
             let Some(stream) = self.streams.get_mut(&id) else { continue };
             let Some(StreamKind::App { name, .. }) = &stream.kind else { continue };
-            let pinning = |pin: &&mut Pin| !pin.deleting && pin.value != "-1" && !ours(&pin.value);
+            let pinning = |key: TargetKey, pin: &&mut Pin| !pin.deleting && pin.value != "-1" && !ours(key, &pin.value);
             let due: Vec<TargetKey> = [TargetKey::Object, TargetKey::Node]
                 .into_iter()
-                .filter(|key| targets.slot(*key).as_mut().is_some_and(|pin| pinning(&pin)))
+                .filter(|key| targets.slot(*key).as_mut().is_some_and(|pin| pinning(*key, &pin)))
                 .collect();
             if due.is_empty() || stream.gave_up {
                 continue;
@@ -180,6 +187,18 @@ impl Streams {
     }
 }
 
+/// Whether a `target.*` value names our sink. WirePlumber reads a numeric `target.object` as an
+/// `object.serial` and a numeric `target.node` as a global id (`find-defined-target.lua`); the two
+/// number spaces overlap, so each key is compared only with its own. `ours`: (global id,
+/// `object.serial`) of every `audiobridge_out` global.
+pub fn names_ours<'a>(key: TargetKey, value: &str, mut ours: impl Iterator<Item = (u32, Option<&'a str>)>) -> bool {
+    value == LOCAL_SINK_NAME
+        || ours.any(|(id, serial)| match key {
+            TargetKey::Object => serial == Some(value),
+            TargetKey::Node => value.parse::<u32>() == Ok(id),
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,7 +206,7 @@ mod tests {
 
     const OURS: &str = "audiobridge_out";
 
-    fn ours(v: &str) -> bool {
+    fn ours(_key: TargetKey, v: &str) -> bool {
         v == OURS || v == "77"
     }
 
@@ -297,6 +316,38 @@ mod tests {
         s.removed(50);
         s.added(50); // id reused by a new stream
         s.classified(50, app("mpv"));
+        assert!(s.unpin(ours).is_empty());
+    }
+
+    #[test]
+    fn serial_and_global_id_are_compared_per_key() {
+        // Speakers (id 47, serial 70); our sink reuses id 70 and has serial 150.
+        let ours = |key: TargetKey, v: &str| names_ours(key, v, [(70, Some("150"))].into_iter());
+        assert!(!ours(Object, "70"), "the speakers' serial, not our sink");
+        assert!(ours(Object, "150"));
+        assert!(ours(Node, "70"));
+        assert!(!ours(Node, "47"));
+        assert!(!ours(Node, "150"), "a serial is not a global id");
+        assert!(ours(Object, OURS) && ours(Node, OURS));
+
+        let mut s = Streams::default();
+        s.added(50);
+        s.classified(50, app("mpv"));
+        s.target(50, Object, Some("70"));
+        assert_eq!(s.unpin(ours), [delete(50, Object, "70")], "a pinned player must leave the speakers");
+        s.target(50, Object, Some("150"));
+        s.target(50, Node, Some("70"));
+        assert!(s.unpin(ours).is_empty());
+    }
+
+    #[test]
+    fn a_cleared_subject_forgets_both_keys() {
+        let mut s = Streams::default();
+        s.added(50);
+        s.classified(50, app("mpv"));
+        s.target(50, Object, Some("31"));
+        s.target(50, Node, Some("40"));
+        s.clear_subject(50);
         assert!(s.unpin(ours).is_empty());
     }
 }

@@ -20,13 +20,14 @@ pub(super) fn row(ui: &mut Ui, settings: &Settings, status: &Status) {
     });
 }
 
-/// Only a confirmed takeover claims silence; every other state says what is happening instead.
+/// Only a confirmed takeover claims the switch (of the default output, not of apps that pin their
+/// own target); every other state says what is happening instead.
 fn subtitle(settings: &Settings, status: &Status, state: LocalMuteState) -> &'static str {
     if !settings.local_mute {
-        return "Звук компьютера идёт на телефон, а колонки и наушники компьютера молчат";
+        return "При включении системный вывод переключится на телефон (колонки и наушники устройства замолчат)";
     }
     match state {
-        LocalMuteState::Active => "Включено: колонки и наушники компьютера молчат, звук только на телефоне",
+        LocalMuteState::Active => "Выход по умолчанию переключён на телефон (приложения без жёсткой привязки идут только туда)",
         LocalMuteState::Engaging => "Переключаю вывод на телефон…",
         LocalMuteState::Grace => "Телефон отключился — скоро верну звук на устройство…",
         LocalMuteState::Manual => "Выход выбран вручную — звук идёт на устройство. Переключите, чтобы вернуть",

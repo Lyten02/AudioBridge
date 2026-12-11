@@ -142,6 +142,10 @@ fn with_graph<R>(act: impl FnOnce(&Graph, Option<&Metadata>) -> Result<R>) -> Re
         state.borrow_mut().pending = Some(core.sync(0).context("PipeWire roundtrip")?.seq());
         let _ = timer.update_timer(Some(TIMEOUT), None);
         mainloop.run();
+        let s = state.borrow();
+        if s.phase < 2 {
+            bail!(if s.timed_out { "PipeWire did not confirm the write" } else { "PipeWire connection failed before the write was confirmed" });
+        }
     }
     drop(timer);
     drop(core_listener);
@@ -183,6 +187,8 @@ fn default_key(graph: &Graph, id: &str, kind: DefaultKind) -> Result<&'static st
 pub enum LocalUndo {
     /// The configured default sink isn't `audiobridge_out`: left alone.
     NotOurs,
+    /// No `default` metadata yet (WirePlumber not up): nothing known, worth asking again.
+    MetadataUnavailable,
     Restored(String),
     /// No real sink at all: the key was removed instead of naming an absent node.
     Cleared,
@@ -193,10 +199,10 @@ pub enum LocalUndo {
 /// real fallback, else any real sink, else removes the key.
 pub fn undo_local_default(remembered: Option<&str>) -> Result<LocalUndo> {
     with_graph(|graph, metadata| {
+        let Some(metadata) = metadata else { return Ok(LocalUndo::MetadataUnavailable) };
         if graph.defaults.configured_sink.as_deref() != Some(LOCAL_SINK_NAME) {
             return Ok(LocalUndo::NotOurs);
         }
-        let metadata = metadata.ok_or_else(|| anyhow!("no \"default\" metadata (is WirePlumber running?)"))?;
         let real: Vec<&str> = graph.real_sinks().collect();
         match fallback_sink(remembered, graph.defaults.sink.as_deref(), &real) {
             Some(sink) => {

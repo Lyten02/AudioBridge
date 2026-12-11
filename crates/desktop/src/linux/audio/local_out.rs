@@ -19,7 +19,7 @@ use pw::registry::GlobalObject;
 
 use super::graph::node_name_json;
 use super::local_policy::{Action, DestroyReason, GraphStatus, Inputs, LocalMuteState, LocalPolicy, Observed};
-use super::local_streams::{classify, StreamKind, Streams, TargetKey, Unpin};
+use super::local_streams::{classify, names_ours, StreamKind, Streams, TargetKey, Unpin};
 use super::{AudioMsg, AudioSender, Ctx, Engine, Ev, Session};
 
 /// `node.name` of the silent output that apps play to while the mode is active.
@@ -103,6 +103,11 @@ pub(super) struct LocalOut {
     streams: Streams,
     /// Bound `Stream/Output/Audio` nodes (full properties); dropped with their global.
     stream_nodes: HashMap<u32, StreamNode>,
+    /// Our node's global id after we destroyed it, until the registry drops it: the registry
+    /// cache may still name it the default, and nothing may bind to a dying node.
+    destroying: Option<u32>,
+    /// The policy asked to re-read the `default` metadata (a write's echo never came).
+    resync: bool,
 }
 
 /// The null sink proxy; the listener drops before the proxy. No `object.linger`: the node dies
@@ -126,6 +131,9 @@ impl LocalOut {
     }
 
     pub fn removed(&mut self, id: u32) {
+        if self.destroying == Some(id) {
+            self.destroying = None;
+        }
         self.out_globals.remove(&id);
         self.streams.removed(id);
         self.stream_nodes.remove(&id);
@@ -134,6 +142,21 @@ impl LocalOut {
     /// The `default` metadata object was replaced: its stream targets are re-enumerated.
     pub fn metadata_reset(&mut self) {
         self.streams.clear_targets();
+    }
+
+    /// Our destroyed node, still listed by the registry: never to be bound again.
+    pub fn destroying(&self) -> Option<u32> {
+        self.destroying
+    }
+
+    /// Whether the policy asked to re-read the `default` metadata; the request is consumed.
+    pub fn take_resync(&mut self) -> bool {
+        std::mem::take(&mut self.resync)
+    }
+
+    /// Every key of metadata subject `id` was cleared at once.
+    pub fn subject_cleared(&mut self, id: u32) {
+        self.streams.clear_subject(id);
     }
 
     pub fn target_changed(&mut self, id: u32, key: &str, value: Option<&str>) {
@@ -295,6 +318,10 @@ fn apply(action: Action, s: &mut Session, events: &AudioSender) {
     match action {
         Action::CreateSink => create(s, events),
         Action::WriteDefault { sink, attempt } => write_configured(s, sink.as_deref(), attempt),
+        Action::Resync => {
+            tracing::warn!(component = "local-out", reason = "no echo", "re-reading the default metadata");
+            s.local.resync = true;
+        }
         Action::DestroySink(reason) => {
             // A proxy bound to our node (the volume watch while it was the default) goes first:
             // destroying the node destroys that binding server-side, and a later destroy of it
@@ -302,6 +329,7 @@ fn apply(action: Action, s: &mut Session, events: &AudioSender) {
             if s.sink.as_ref().is_some_and(|w| Some(w.id) == s.local.present_id()) {
                 s.sink = None;
             }
+            s.local.destroying = s.local.present_id().or(s.local.destroying);
             if s.local.sink.take().is_some() {
                 let (reason, message) = match reason {
                     DestroyReason::Released => ("released", "null sink destroyed: default and app links left it"),
@@ -340,6 +368,7 @@ fn create(s: &mut Session, events: &AudioSender) {
             return;
         }
     };
+    s.local.destroying = None;
     s.local.generation += 1;
     let generation = s.local.generation;
     let send = |events: &AudioSender| {
@@ -391,13 +420,8 @@ fn write_configured(s: &Session, sink: Option<&str>, attempt: u32) {
 fn unpin(s: &mut Session) {
     let Some((_, metadata, _)) = &s.metadata else { return };
     let local = &mut s.local;
-    let ours: Vec<String> = local
-        .out_globals
-        .iter()
-        .flat_map(|(id, serial)| [Some(id.to_string()), serial.clone()])
-        .flatten()
-        .collect();
-    let steps = local.streams.unpin(|v| v == LOCAL_SINK_NAME || ours.iter().any(|o| o == v));
+    let ours = &local.out_globals;
+    let steps = local.streams.unpin(|key, v| names_ours(key, v, ours.iter().map(|(id, serial)| (*id, serial.as_deref()))));
     for step in steps {
         match step {
             Unpin::Delete { id, app, key, value } => {

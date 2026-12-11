@@ -109,18 +109,63 @@ pub fn set_default_endpoint(id: &str, kind: DefaultKind) -> Result<()> {
 
 /// Crash recovery of «Только на телефоне» while the engine is down: if the configured default
 /// sink still names our (absent) `audiobridge_out`, point it at a real sink (`remembered` first)
-/// or clear it. A configured default that isn't ours is never touched.
-pub fn undo_local_mute_default(remembered: Option<&str>) {
+/// or clear it. A configured default that isn't ours is never touched. One attempt; returns
+/// false when the defaults couldn't be read (no `default` metadata yet, PipeWire not answering).
+pub fn undo_local_mute_default(remembered: Option<&str>) -> bool {
     match oneshot::undo_local_default(remembered) {
-        Ok(oneshot::LocalUndo::NotOurs) => {}
+        Ok(oneshot::LocalUndo::NotOurs) => true,
+        Ok(oneshot::LocalUndo::MetadataUnavailable) => {
+            tracing::info!(component = "local-out", phase = "recover", reason = "no default metadata yet", "configured default sink unknown");
+            false
+        }
         Ok(oneshot::LocalUndo::Restored(sink)) => {
             tracing::info!(component = "local-out", phase = "recover", sink = sink.as_str(), "configured default sink restored");
+            true
         }
         Ok(oneshot::LocalUndo::Cleared) => {
             tracing::warn!(component = "local-out", phase = "recover", reason = "no real sink", "configured default sink cleared");
+            true
         }
-        Err(e) => tracing::warn!(component = "local-out", phase = "recover", reason = %e, "configured default sink left as is"),
+        Err(e) => {
+            tracing::warn!(component = "local-out", phase = "recover", reason = %e, "configured default sink left as is");
+            false
+        }
     }
+}
+
+/// Delays of the start-up recovery's further attempts: WirePlumber may announce the `default`
+/// metadata a few seconds after PipeWire answers.
+const RECOVER_RETRIES: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
+
+/// [`undo_local_mute_default`] in the background at start-up with the service off, asked again
+/// while the defaults are still unknown and `keep()` holds. Every attempt re-reads the configured
+/// default, so a pick the user made meanwhile is left alone.
+pub fn recover_local_mute_default(remembered: Option<String>, keep: impl Fn() -> bool + Send + 'static) {
+    let spawned = std::thread::Builder::new().name("local-recover".into()).spawn(move || {
+        retry_recovery(|| undo_local_mute_default(remembered.as_deref()), std::thread::sleep, keep);
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(component = "local-out", phase = "recover", reason = %e, "recovery thread unavailable");
+    }
+}
+
+/// Runs `attempt` until it settles, at most once more per [`RECOVER_RETRIES`] delay. Returns
+/// whether it settled.
+fn retry_recovery(mut attempt: impl FnMut() -> bool, mut sleep: impl FnMut(Duration), keep: impl Fn() -> bool) -> bool {
+    if attempt() {
+        return true;
+    }
+    for delay in RECOVER_RETRIES {
+        sleep(delay);
+        if !keep() {
+            return false;
+        }
+        if attempt() {
+            return true;
+        }
+    }
+    tracing::warn!(component = "local-out", phase = "recover", "configured default sink still unknown; giving up");
+    false
 }
 
 pub struct AudioEngine {
@@ -265,6 +310,8 @@ struct Session {
     /// Audio device node globals, to bind the default sink when it becomes the default.
     globals: HashMap<u32, GlobalObject<PropertiesBox>>,
     metadata: Option<(u32, Metadata, MetadataListener)>,
+    /// The `default` metadata global, to bind it afresh on a resync.
+    metadata_global: Option<GlobalObject<PropertiesBox>>,
     sink: Option<SinkWatch>,
     capture: Option<Capture>,
     capture_failed: bool,
@@ -284,6 +331,8 @@ enum Ev {
     Removed(u32),
     LinkActive(u32, bool),
     Meta(String, Option<String>),
+    /// Every key of this metadata subject was cleared at once (`(subject, NULL, NULL, NULL)`).
+    MetaCleared(u32),
     /// `target.object`/`target.node` (the key) of a stream node in the `default` metadata.
     StreamTarget(u32, String, Option<String>),
     /// Full properties of a playback stream arrived.
@@ -373,6 +422,7 @@ fn run_session(engine: Engine, rx: pw::channel::Receiver<AudioMsg>) -> Back {
         links: HashMap::new(),
         globals: HashMap::new(),
         metadata: None,
+        metadata_global: None,
         sink: None,
         capture: None,
         capture_failed: false,
@@ -507,6 +557,7 @@ impl Inner {
                 if s.metadata.as_ref().is_some_and(|(mid, _, _)| *mid == id) {
                     tracing::warn!(component = "local-out", "default metadata removed");
                     s.metadata = None;
+                    s.metadata_global = None;
                     s.metadata_reset();
                     engine.local.metadata_reset();
                 }
@@ -520,6 +571,12 @@ impl Inner {
                     engine.local.configured_event(configured);
                 }
             }
+            Ev::MetaCleared(0) => {
+                tracing::info!(component = "local-out", "default metadata defaults cleared");
+                s.graph.defaults = graph::Defaults::default();
+                engine.local.configured_event(None);
+            }
+            Ev::MetaCleared(id) => s.local.subject_cleared(id),
             Ev::StreamTarget(id, key, value) => s.local.target_changed(id, &key, value.as_deref()),
             Ev::StreamInfo(id, kind) => s.local.stream_classified(id, kind),
             Ev::Synced(seq) => {
@@ -584,6 +641,20 @@ impl Inner {
         }
     }
 
+    /// Binds the `default` metadata afresh when the policy asked: its initial values replace the
+    /// cache and confirm (or not) writes whose echo was lost.
+    fn resync(&mut self, ctx: &Rc<Ctx>) {
+        let s = &mut self.session;
+        if !s.local.take_resync() {
+            return;
+        }
+        if let Some(obj) = s.metadata_global.take() {
+            if s.global(obj, ctx) {
+                self.engine.local.metadata_reset();
+            }
+        }
+    }
+
     /// Brings streams, the volume watch and the reports in line with the current state.
     fn refresh(&mut self, ctx: &Rc<Ctx>) {
         let (engine, s) = (&mut self.engine, &mut self.session);
@@ -591,8 +662,10 @@ impl Inner {
             return;
         }
         if engine.shutdown {
-            if local_out::step(engine, s) {
-                s.quit();
+            let done = local_out::step(engine, s);
+            self.resync(ctx);
+            if done {
+                self.session.quit();
             }
             return;
         }
@@ -603,8 +676,11 @@ impl Inner {
             engine.reported_devices = Some(summary);
         }
         local_out::step(engine, s);
+        self.resync(ctx);
+        let (engine, s) = (&mut self.engine, &mut self.session);
 
-        let default_sink = s.graph.default_sink().map(|(id, _)| id);
+        // Never bound: our node right after its destroy, still the default in the registry cache.
+        let default_sink = s.graph.default_sink().map(|(id, _)| id).filter(|id| s.local.destroying() != Some(*id));
         if s.sink.as_ref().map(|w| w.id) != default_sink {
             s.sink = default_sink.and_then(|id| s.watch_sink(id, ctx));
         }
@@ -693,6 +769,7 @@ impl Session {
                     .property(move |subject, key, _type, value| {
                         match (subject, key) {
                             (0, Some(key)) => post(Ev::Meta(key.to_owned(), value.map(str::to_owned))),
+                            (subject, None) => post(Ev::MetaCleared(subject)),
                             (id, Some(key @ ("target.object" | "target.node"))) => {
                                 post(Ev::StreamTarget(id, key.to_owned(), value.map(str::to_owned)))
                             }
@@ -705,6 +782,7 @@ impl Session {
                     tracing::warn!(component = "local-out", "default metadata replaced");
                 }
                 self.metadata = Some((obj.id, metadata, listener));
+                self.metadata_global = Some(obj);
                 // Its properties are being enumerated: decide nothing on the old ones meanwhile.
                 self.metadata_reset();
                 match self.core.sync(0) {
@@ -747,5 +825,29 @@ impl Session {
             .register();
         node.subscribe_params(&[ParamType::Props]);
         Some(SinkWatch { id, volume: None, _listener: listener, _node: node })
+    }
+}
+
+#[cfg(test)]
+mod recover_tests {
+    use super::*;
+
+    #[test]
+    fn recovery_retries_while_the_defaults_are_unknown_then_stops() {
+        // Unknown, unknown, then settled (restored, or the user's own pick found and left alone).
+        let mut answers = [false, false, true].into_iter();
+        let mut slept = Vec::new();
+        assert!(retry_recovery(|| answers.next().unwrap(), |d| slept.push(d), || true));
+        assert_eq!(slept, RECOVER_RETRIES[..2]);
+        assert_eq!(answers.next(), None, "no attempt after it settled");
+
+        let mut calls = 0;
+        assert!(!retry_recovery(|| { calls += 1; false }, |_| {}, || true));
+        assert_eq!(calls, 1 + RECOVER_RETRIES.len(), "bounded");
+
+        // The service was switched on meanwhile: its engine takes over, no more one-shot writes.
+        let mut calls = 0;
+        assert!(!retry_recovery(|| { calls += 1; false }, |_| {}, || false));
+        assert_eq!(calls, 1);
     }
 }
