@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use crate::endpoints::{DeviceSummary, EndpointInfo};
 
 use super::local_out::LOCAL_SINK_NAME;
-use super::MIC_NODE_NAME;
+use super::{CAPTURE_NODE_NAME, MIC_NODE_NAME};
 
 /// A node of interest: an audio device (or a virtual device) apps can play to or record from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,11 +84,16 @@ pub struct Graph {
     pub defaults: Defaults,
     /// Links by global id, including readers (which are not device nodes).
     links: BTreeMap<u32, LinkEntry>,
+    /// Our loopback stream's node (`audiobridge_capture`), once in the registry.
+    capture: Option<u32>,
 }
 
 impl Graph {
     /// Records a node global if it is an audio device; others are ignored.
     pub fn add_node(&mut self, id: u32, name: Option<&str>, description: Option<&str>, class: Option<&str>) {
+        if name == Some(CAPTURE_NODE_NAME) {
+            self.capture = Some(id);
+        }
         let (Some(name), Some(class)) = (name, class) else { return };
         let entry = NodeEntry { name: name.to_owned(), description: description.unwrap_or_default().to_owned(), class: class.to_owned() };
         if entry.is_sink() || entry.is_source() {
@@ -115,12 +120,23 @@ impl Graph {
     pub fn remove(&mut self, id: u32) -> bool {
         self.links.remove(&id);
         self.links.retain(|_, link| link.output != id && link.input != id);
+        if self.capture == Some(id) {
+            self.capture = None;
+        }
         self.nodes.remove(&id).is_some()
     }
 
     /// Nodes linked into `input` (its upstream sides), e.g. app streams playing to a sink.
     pub fn link_sources(&self, input: u32) -> impl Iterator<Item = u32> + '_ {
         self.links.values().filter(move |link| link.input == input).map(|link| link.output)
+    }
+
+    /// The loopback is linked and every link into it comes from `sink` (its monitor): what it
+    /// captures right now is that output's, not a previous default's during a relink.
+    pub fn capture_reads_only(&self, sink: u32) -> bool {
+        let Some(capture) = self.capture else { return false };
+        let mut sources = self.link_sources(capture).peekable();
+        sources.peek().is_some() && sources.all(|source| source == sink)
     }
 
     /// A source adapter can stay Streaming without consumption. A persistent passive
@@ -372,5 +388,26 @@ mod tests {
         assert!(!g.summary().default_render_is_ours);
         g.defaults.apply("default.configured.audio.sink", None);
         assert_eq!(g.defaults.configured_sink, None);
+    }
+
+    #[test]
+    fn capture_reads_only_the_watched_output_after_a_relink() {
+        let mut g = Graph::default();
+        g.add_node(41, Some("pc_speakers"), None, Some("Audio/Sink"));
+        g.add_node(42, Some("pc_hdmi"), None, Some("Audio/Sink"));
+        assert!(!g.capture_reads_only(41), "no loopback yet");
+        g.add_node(70, Some(CAPTURE_NODE_NAME), None, Some("Stream/Input/Audio"));
+        assert!(!g.capture_reads_only(41), "not linked yet");
+        g.add_link(80, Some("41"), Some("70"));
+        g.add_link(81, Some("41"), Some("70"));
+        assert!(g.capture_reads_only(41));
+        assert!(!g.capture_reads_only(42), "default moved, links not yet");
+        g.add_link(82, Some("42"), Some("70")); // the new link appears before the old ones go
+        assert!(!g.capture_reads_only(42) && !g.capture_reads_only(41), "both monitors feed it");
+        g.remove(80);
+        g.remove(81);
+        assert!(g.capture_reads_only(42));
+        g.remove(70);
+        assert!(!g.capture_reads_only(42), "loopback gone");
     }
 }

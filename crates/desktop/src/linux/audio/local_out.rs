@@ -21,6 +21,7 @@ use super::graph::node_name_json;
 use super::local_policy::{Action, DestroyReason, GraphStatus, Inputs, LocalMuteState, LocalPolicy, Observed};
 use super::local_streams::{classify, names_ours, StreamKind, Streams, TargetKey, Unpin};
 use super::{AudioMsg, AudioSender, Ctx, Engine, Ev, Session};
+use super::volume::VolumeWriter;
 
 /// `node.name` of the silent output that apps play to while the mode is active.
 pub const LOCAL_SINK_NAME: &str = "audiobridge_out";
@@ -270,7 +271,7 @@ pub(super) fn step(engine: &mut Engine, s: &mut Session) -> bool {
         engine.local.policy.plan(inputs, &observe(s, &real), now)
     };
     for action in plan.actions {
-        apply(action, s, &engine.local.events);
+        apply(action, s, &engine.local.events, &engine.writer);
     }
     if plan.unpin {
         unpin(s);
@@ -312,7 +313,7 @@ fn observe<'a>(s: &'a Session, real: &'a [&'a str]) -> Observed<'a> {
     }
 }
 
-fn apply(action: Action, s: &mut Session, events: &AudioSender) {
+fn apply(action: Action, s: &mut Session, events: &AudioSender, writer: &VolumeWriter) {
     match action {
         Action::CreateSink => create(s, events),
         Action::WriteDefault { sink, attempt } => write_configured(s, sink.as_deref(), attempt),
@@ -325,6 +326,8 @@ fn apply(action: Action, s: &mut Session, events: &AudioSender) {
             // destroying the node destroys that binding server-side, and a later destroy of it
             // in the same batch would be answered with an "unknown resource" error.
             if s.sink.as_ref().is_some_and(|w| Some(w.id) == s.local.present_id()) {
+                // Queued `wpctl` writes would hit the id after PipeWire reuses it.
+                writer.invalidate();
                 s.sink = None;
             }
             if let Some(id) = s.local.present_id() {
@@ -356,9 +359,8 @@ fn create(s: &mut Session, events: &AudioSender) {
         // panel, «Громкость компьютера»), and the phone hears that volume and mute. PipeWire
         // scales the monitor itself, so the loopback leaves it at unity (`capture_gain`).
         "monitor.channel-volumes" => "true",
-        // Every takeover starts at unity: a mute or 0 % saved by WirePlumber from an earlier
-        // session must not leave the phone silent from the start.
-        "state.restore-props" => "false",
+        // No `state.restore-props=false`: WirePlumber restores the volume and mute the user set
+        // here, so a phone that drops and returns does not jump back to 100 % unmuted.
         // Only our explicit choice makes it the default, never WirePlumber's own fallback.
         "priority.session" => "0",
         "device.icon-name" => "phone",

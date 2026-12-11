@@ -56,26 +56,47 @@ pub struct PropsUpdate {
     pub monitor_volumes: Option<bool>,
 }
 
-impl PropsUpdate {
-    /// Merges into the last known state; a complete volume needs a level.
-    pub fn apply(self, current: Option<Volume>) -> Option<Volume> {
-        let level = self.level.or(current.map(|v| v.level))?;
-        let muted = self.muted.or(current.map(|v| v.muted)).unwrap_or(false);
-        Some(Volume { level, muted })
+/// What is known so far about the watched sink's `Props`; every field is kept on its own, so a
+/// `mute` that arrives before the first `channelVolumes` is not lost.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SinkProps {
+    pub level: Option<u8>,
+    pub linear: Option<f32>,
+    pub muted: Option<bool>,
+    pub monitor_volumes: Option<bool>,
+}
+
+impl SinkProps {
+    pub fn merge(&mut self, update: PropsUpdate) {
+        self.level = update.level.or(self.level);
+        self.linear = update.linear.or(self.linear);
+        self.muted = update.muted.or(self.muted);
+        self.monitor_volumes = update.monitor_volumes.or(self.monitor_volumes);
+    }
+
+    /// A complete volume needs a level; mute unknown so far counts as unmuted.
+    pub fn volume(&self) -> Option<Volume> {
+        self.level.map(|level| Volume { level, muted: self.muted.unwrap_or(false) })
+    }
+
+    pub fn gain(&self, is_local_out: bool) -> f32 {
+        capture_gain(self.linear, self.muted == Some(true), self.monitor_volumes, is_local_out)
     }
 }
 
 /// Gain the loopback applies to the default sink's monitor so the phone hears app × PC volume.
 /// A post-fader monitor (`monitor.channel-volumes=true`, always our `audiobridge_out`) already
 /// carries the sink's volume and mute: unity, never twice. A pre-fader one (hardware outputs'
-/// default) carries neither: the sink's linear volume, silence when muted.
+/// default) carries neither: the sink's linear volume, silence when muted. Until the level is
+/// known (a new default, before its first `Props`) or when it is not a number: silence, never a
+/// unity burst from a quiet or muted output.
 pub fn capture_gain(linear: Option<f32>, muted: bool, monitor_volumes: Option<bool>, is_local_out: bool) -> f32 {
     if is_local_out || monitor_volumes == Some(true) {
         1.0
     } else if muted {
         0.0
     } else {
-        linear.filter(|v| v.is_finite()).map_or(1.0, |v| v.clamp(0.0, 1.0))
+        linear.filter(|v| v.is_finite()).map_or(0.0, |v| v.clamp(0.0, 1.0))
     }
 }
 
@@ -211,11 +232,23 @@ mod tests {
 
     #[test]
     fn partial_props_updates_keep_the_other_half() {
-        let before = Some(Volume { level: 40, muted: false });
-        let update = |level, muted| PropsUpdate { level, muted, ..PropsUpdate::default() };
-        assert_eq!(update(None, Some(true)).apply(before), Some(Volume { level: 40, muted: true }));
-        assert_eq!(update(Some(70), None).apply(before), Some(Volume { level: 70, muted: false }));
-        assert_eq!(update(None, Some(true)).apply(None), None);
+        let mut known = SinkProps { level: Some(40), linear: Some(0.064), muted: Some(false), monitor_volumes: Some(false) };
+        known.merge(PropsUpdate { muted: Some(true), ..PropsUpdate::default() });
+        assert_eq!(known.volume(), Some(Volume { level: 40, muted: true }));
+        known.merge(PropsUpdate { level: Some(70), linear: Some(0.343), ..PropsUpdate::default() });
+        assert_eq!(known.volume(), Some(Volume { level: 70, muted: true }));
+        assert_eq!(known.linear, Some(0.343));
+    }
+
+    #[test]
+    fn mute_before_the_first_level_is_kept() {
+        let mut props = SinkProps::default();
+        props.merge(PropsUpdate { muted: Some(true), ..PropsUpdate::default() });
+        assert_eq!(props.volume(), None);
+        assert_eq!(props.gain(false), 0.0);
+        props.merge(PropsUpdate { level: Some(80), linear: Some(0.512), ..PropsUpdate::default() });
+        assert_eq!(props.volume(), Some(Volume { level: 80, muted: true }));
+        assert_eq!(props.gain(false), 0.0, "still muted: silence, not 0.512");
     }
 
     #[test]
@@ -225,9 +258,12 @@ mod tests {
         assert_eq!(pre(Some(0.125), false), 0.125, "50 % on the mixer's cubic scale");
         assert_eq!(pre(Some(0.0), false), 0.0);
         assert_eq!(pre(Some(0.512), true), 0.0, "muted: silence");
-        assert_eq!(pre(Some(f32::NAN), false), 1.0);
+        assert_eq!(pre(Some(f32::NAN), false), 0.0);
         assert_eq!(pre(Some(2.0), false), 1.0, "software boost is not passed on");
-        assert_eq!(pre(None, false), 1.0, "unknown yet");
+        assert_eq!(pre(None, false), 0.0, "unknown yet: silence, not a unity burst");
+        assert_eq!(capture_gain(None, false, None, false), 0.0, "new default before its Props");
+        assert_eq!(capture_gain(None, false, Some(true), false), 1.0);
+        assert_eq!(capture_gain(None, false, None, true), 1.0);
         assert_eq!(capture_gain(Some(0.125), false, None, false), 0.125, "monitor mode unknown: pre-fader default");
         // The monitor already carries volume and mute.
         assert_eq!(capture_gain(Some(0.125), true, Some(true), false), 1.0);

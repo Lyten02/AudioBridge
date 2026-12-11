@@ -20,7 +20,7 @@ use pw::spa::pod::{serialize::PodSerializer, Object, Pod, Value};
 use pw::spa::utils::Direction;
 use pw::stream::{StreamFlags, StreamListener, StreamRc, StreamState};
 
-use super::{MIC_NODE_DESCRIPTION, MIC_NODE_NAME};
+use super::{CAPTURE_NODE_NAME, MIC_NODE_DESCRIPTION, MIC_NODE_NAME};
 
 const RATE: u32 = 48_000;
 /// 10 ms, the core's frame: asks the graph for a short quantum (the graph may still pick more).
@@ -125,7 +125,7 @@ impl Capture {
                 // Nor restore a volume once saved for "AudioBridge" capture streams (a mixer
                 // drag, an old build): the phone must get the PC audio at unity gain.
                 "state.restore-props" => "false",
-                *pw::keys::NODE_NAME => "audiobridge_capture",
+                *pw::keys::NODE_NAME => CAPTURE_NODE_NAME,
                 *pw::keys::NODE_DESCRIPTION => "AudioBridge: звук компьютера → телефон",
                 *pw::keys::NODE_LATENCY => LATENCY,
                 *pw::keys::APP_NAME => "AudioBridge",

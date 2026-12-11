@@ -1,7 +1,7 @@
 //! Audio engine (Linux): one thread runs a PipeWire main loop. It keeps the virtual microphone
 //! node alive, captures the default sink's monitor while the phone wants PC audio, follows the
-//! PC output's volume (the default sink, or the real output while local mute holds the default;
-//! never what reaches the phone), runs the «Только на телефоне» mode (`local_out` +
+//! PC output's volume (the default sink: while local mute holds, our `audiobridge_out`), scales
+//! the phone's stream by it (`volume::capture_gain`), runs the «Только на телефоне» mode (`local_out` +
 //! `local_policy`), and reports devices, mic demand, volume and that mode through [`Hooks`].
 //! Every input is an event (registry, metadata, params, stream states, commands); nothing is
 //! polled.
@@ -44,10 +44,12 @@ use self::graph::Graph;
 use self::local_out::{LocalCtl, LocalOut, SinkEvent, LOCAL_SINK_NAME};
 pub use self::local_policy::LocalMuteState;
 use self::streams::{Capture, CaptureSlot, MicSlot, VirtualMic};
-use self::volume::{capture_gain, PropsUpdate, VolumeWriter};
+use self::volume::{PropsUpdate, SinkProps, VolumeWriter};
 
 /// `node.name` of the virtual microphone (the Linux counterpart of VB-CABLE's "CABLE Output").
 pub const MIC_NODE_NAME: &str = "audiobridge_mic";
+/// The loopback stream that captures the default sink's monitor for the phone.
+pub const CAPTURE_NODE_NAME: &str = "audiobridge_capture";
 /// What mixers and apps show for it.
 pub const MIC_NODE_DESCRIPTION: &str = "AudioBridge: микрофон телефона";
 
@@ -333,11 +335,8 @@ struct SinkWatch {
     id: u32,
     /// Our `audiobridge_out`: its monitor always carries its volume.
     is_local_out: bool,
-    volume: Option<Volume>,
-    /// Exact linear channel volume (max over channels) of the last `Props`.
-    linear: Option<f32>,
-    /// Last reported `monitor.channel-volumes` (`None` until a `Props` carries it).
-    monitor_volumes: Option<bool>,
+    /// Everything its `Props` reported so far, each field kept on its own.
+    props: SinkProps,
     _listener: NodeListener,
     _node: Node,
 }
@@ -560,6 +559,7 @@ fn run_session(engine: Engine, rx: pw::channel::Receiver<AudioMsg>) -> Back {
     {
         // Streams disconnect first (their data-thread callbacks stop), then the proxies.
         let mut inner = ctx.inner.borrow_mut();
+        inner.engine.writer.invalidate();
         let s = &mut inner.session;
         s.capture = None;
         s.mic = None;
@@ -637,9 +637,7 @@ impl Inner {
             }
             Ev::Props(node, update) => {
                 if let Some(w) = s.sink.as_mut().filter(|w| w.id == node) {
-                    w.volume = update.apply(w.volume);
-                    w.linear = update.linear.or(w.linear);
-                    w.monitor_volumes = update.monitor_volumes.or(w.monitor_volumes);
+                    w.props.merge(update);
                 }
             }
             Ev::MicState(state) => {
@@ -778,12 +776,17 @@ impl Inner {
         }
 
         // PC volume × app volume reach the phone: scaled here unless the monitor already is.
-        let gain = s.sink.as_ref().map_or(1.0, |w| {
-            capture_gain(w.linear, w.volume.is_some_and(|v| v.muted), w.monitor_volumes, w.is_local_out)
-        });
+        // Open only while the loopback reads the watched output alone and its `Props` are known:
+        // no output, a new pre-fader one before its `Props`, or a relink still feeding the
+        // previous output's monitor give silence, never a unity burst.
+        let gain = s
+            .sink
+            .as_ref()
+            .filter(|w| s.graph.capture_reads_only(w.id))
+            .map_or(0.0, |w| w.props.gain(w.is_local_out));
         engine.capture_gain.store(gain.to_bits(), Ordering::Relaxed);
         engine.demand = s.graph.mic_demand(s.mic_streaming);
-        let volume = s.sink.as_ref().and_then(|w| w.volume);
+        let volume = s.sink.as_ref().and_then(|w| w.props.volume());
         engine.report(volume);
     }
 }
@@ -896,7 +899,7 @@ impl Session {
             .register();
         node.subscribe_params(&[ParamType::Props]);
         let is_local_out = self.graph.nodes.get(&id).is_some_and(|n| n.name == LOCAL_SINK_NAME);
-        Some(SinkWatch { id, is_local_out, volume: None, linear: None, monitor_volumes: None, _listener: listener, _node: node })
+        Some(SinkWatch { id, is_local_out, props: SinkProps::default(), _listener: listener, _node: node })
     }
 }
 
