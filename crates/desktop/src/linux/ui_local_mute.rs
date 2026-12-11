@@ -24,7 +24,7 @@ pub(super) fn row(ui: &mut Ui, settings: &Settings, status: &Status) {
 /// own target); every other state says what is happening instead.
 fn subtitle(settings: &Settings, status: &Status, state: LocalMuteState) -> &'static str {
     if !settings.local_mute {
-        return "При включении системный вывод переключится на телефон (колонки и наушники устройства замолчат)";
+        return "При включении системный вывод по умолчанию переключится на телефон";
     }
     match state {
         LocalMuteState::Active => "Выход по умолчанию переключён на телефон (приложения без жёсткой привязки идут только туда)",

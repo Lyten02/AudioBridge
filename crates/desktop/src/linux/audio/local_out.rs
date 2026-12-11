@@ -6,7 +6,7 @@
 //! sinks' volume or mute. Proxy callbacks of our sink go through the engine channel, so the
 //! proxy is never dropped inside its own callback.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -103,9 +103,9 @@ pub(super) struct LocalOut {
     streams: Streams,
     /// Bound `Stream/Output/Audio` nodes (full properties); dropped with their global.
     stream_nodes: HashMap<u32, StreamNode>,
-    /// Our node's global id after we destroyed it, until the registry drops it: the registry
-    /// cache may still name it the default, and nothing may bind to a dying node.
-    destroying: Option<u32>,
+    /// Our nodes' global ids after we destroyed them, each until the registry drops it: the
+    /// registry cache may still name one the default, and nothing may bind to a dying node.
+    destroying: HashSet<u32>,
     /// The policy asked to re-read the `default` metadata (a write's echo never came).
     resync: bool,
 }
@@ -131,9 +131,7 @@ impl LocalOut {
     }
 
     pub fn removed(&mut self, id: u32) {
-        if self.destroying == Some(id) {
-            self.destroying = None;
-        }
+        self.destroying.remove(&id);
         self.out_globals.remove(&id);
         self.streams.removed(id);
         self.stream_nodes.remove(&id);
@@ -145,8 +143,8 @@ impl LocalOut {
     }
 
     /// Our destroyed node, still listed by the registry: never to be bound again.
-    pub fn destroying(&self) -> Option<u32> {
-        self.destroying
+    pub fn destroying(&self, id: u32) -> bool {
+        self.destroying.contains(&id)
     }
 
     /// Whether the policy asked to re-read the `default` metadata; the request is consumed.
@@ -329,7 +327,9 @@ fn apply(action: Action, s: &mut Session, events: &AudioSender) {
             if s.sink.as_ref().is_some_and(|w| Some(w.id) == s.local.present_id()) {
                 s.sink = None;
             }
-            s.local.destroying = s.local.present_id().or(s.local.destroying);
+            if let Some(id) = s.local.present_id() {
+                s.local.destroying.insert(id);
+            }
             if s.local.sink.take().is_some() {
                 let (reason, message) = match reason {
                     DestroyReason::Released => ("released", "null sink destroyed: default and app links left it"),
@@ -368,7 +368,6 @@ fn create(s: &mut Session, events: &AudioSender) {
             return;
         }
     };
-    s.local.destroying = None;
     s.local.generation += 1;
     let generation = s.local.generation;
     let send = |events: &AudioSender| {

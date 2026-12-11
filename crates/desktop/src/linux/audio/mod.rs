@@ -140,18 +140,53 @@ const RECOVER_RETRIES: [Duration; 3] = [Duration::from_secs(1), Duration::from_s
 /// [`undo_local_mute_default`] in the background at start-up with the service off, asked again
 /// while the defaults are still unknown and `keep()` holds. Every attempt re-reads the configured
 /// default, so a pick the user made meanwhile is left alone.
-pub fn recover_local_mute_default(remembered: Option<String>, keep: impl Fn() -> bool + Send + 'static) {
+/// [`Recovery::cancel`] must run before the engine starts: a later attempt would take its takeover
+/// for a crash leftover.
+pub fn recover_local_mute_default(remembered: Option<String>, keep: impl Fn() -> bool + Send + 'static) -> Option<Recovery> {
+    spawn_recovery(move || undo_local_mute_default(remembered.as_deref()), keep)
+}
+
+/// The background recovery; [`Recovery::cancel`] stops it and waits for it to end.
+pub struct Recovery {
+    cancelled: Arc<AtomicBool>,
+    wake: std::sync::mpsc::Sender<()>,
+    join: JoinHandle<()>,
+}
+
+impl Recovery {
+    /// Interrupts the pause between attempts and waits out an attempt in flight.
+    pub fn cancel(self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        let _ = self.wake.send(());
+        let _ = self.join.join();
+    }
+}
+
+fn spawn_recovery(attempt: impl FnMut() -> bool + Send + 'static, keep: impl Fn() -> bool + Send + 'static) -> Option<Recovery> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let (wake, woken) = std::sync::mpsc::channel::<()>();
+    let flag = cancelled.clone();
     let spawned = std::thread::Builder::new().name("local-recover".into()).spawn(move || {
-        retry_recovery(|| undo_local_mute_default(remembered.as_deref()), std::thread::sleep, keep);
+        let sleep = |delay| {
+            let _ = woken.recv_timeout(delay);
+        };
+        retry_recovery(attempt, sleep, || !flag.load(Ordering::SeqCst) && keep());
     });
-    if let Err(e) = spawned {
-        tracing::warn!(component = "local-out", phase = "recover", reason = %e, "recovery thread unavailable");
+    match spawned {
+        Ok(join) => Some(Recovery { cancelled, wake, join }),
+        Err(e) => {
+            tracing::warn!(component = "local-out", phase = "recover", reason = %e, "recovery thread unavailable");
+            None
+        }
     }
 }
 
 /// Runs `attempt` until it settles, at most once more per [`RECOVER_RETRIES`] delay. Returns
 /// whether it settled.
 fn retry_recovery(mut attempt: impl FnMut() -> bool, mut sleep: impl FnMut(Duration), keep: impl Fn() -> bool) -> bool {
+    if !keep() {
+        return false;
+    }
     if attempt() {
         return true;
     }
@@ -680,7 +715,7 @@ impl Inner {
         let (engine, s) = (&mut self.engine, &mut self.session);
 
         // Never bound: our node right after its destroy, still the default in the registry cache.
-        let default_sink = s.graph.default_sink().map(|(id, _)| id).filter(|id| s.local.destroying() != Some(*id));
+        let default_sink = s.graph.default_sink().map(|(id, _)| id).filter(|id| !s.local.destroying(*id));
         if s.sink.as_ref().map(|w| w.id) != default_sink {
             s.sink = default_sink.and_then(|id| s.watch_sink(id, ctx));
         }
@@ -760,6 +795,8 @@ impl Session {
                     Ok(m) => m,
                     Err(e) => {
                         tracing::warn!("binding the default metadata: {e}");
+                        // Kept for the next resync to try again.
+                        self.metadata_global = Some(obj);
                         return false;
                     }
                 };
@@ -848,6 +885,27 @@ mod recover_tests {
         // The service was switched on meanwhile: its engine takes over, no more one-shot writes.
         let mut calls = 0;
         assert!(!retry_recovery(|| { calls += 1; false }, |_| {}, || false));
-        assert_eq!(calls, 1);
+        assert_eq!(calls, 0, "no attempt once the service is on");
+    }
+
+    #[test]
+    fn cancelled_recovery_stops_before_its_next_attempt_and_is_joined() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = calls.clone();
+        let recovery = spawn_recovery(
+            move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                false
+            },
+            || true,
+        )
+        .unwrap();
+        while calls.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        let started = Instant::now();
+        recovery.cancel();
+        assert!(started.elapsed() < RECOVER_RETRIES[0], "the pause is interrupted");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "no attempt after cancel returned");
     }
 }

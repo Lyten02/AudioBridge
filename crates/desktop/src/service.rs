@@ -143,6 +143,8 @@ pub fn supervise(rt: Runtime, commands: Receiver<MainCmd>, windows: Sender<()>) 
     let sh = shared();
     let mut running = None;
     let mut generation = 0;
+    #[cfg(target_os = "linux")]
+    let mut recovery = None;
     let start = |generation| match Running::start(&rt, generation) {
         Ok(service) => {
             restore_devices(true);
@@ -163,7 +165,9 @@ pub fn supervise(rt: Runtime, commands: Receiver<MainCmd>, windows: Sender<()>) 
         #[cfg(target_os = "linux")]
         // WirePlumber may not have published the defaults yet at login: asked again in the
         // background while the service stays off.
-        audio::recover_local_mute_default(sh.settings().last_default_render.clone(), || !shared().settings().service_enabled);
+        {
+            recovery = audio::recover_local_mute_default(sh.settings().last_default_render.clone(), || !shared().settings().service_enabled);
+        }
     }
     while let Ok(command) = commands.recv() {
         match command {
@@ -173,6 +177,11 @@ pub fn supervise(rt: Runtime, commands: Receiver<MainCmd>, windows: Sender<()>) 
                 if enabled == running.is_some() { continue; }
                 sh.persist_enabled(enabled);
                 if enabled {
+                    // Ended before the engine starts: it must never undo the new takeover.
+                    #[cfg(target_os = "linux")]
+                    if let Some(recovery) = recovery.take() {
+                        recovery.cancel();
+                    }
                     generation += 1;
                     running = start(generation);
                 } else if let Some(service) = running.take() {
@@ -190,6 +199,10 @@ pub fn supervise(rt: Runtime, commands: Receiver<MainCmd>, windows: Sender<()>) 
                 }
             }
         }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(recovery) = recovery {
+        recovery.cancel();
     }
     if let Some(service) = running {
         service.stop(&rt);
