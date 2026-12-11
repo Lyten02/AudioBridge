@@ -18,7 +18,7 @@ mod volume;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -44,7 +44,7 @@ use self::graph::Graph;
 use self::local_out::{LocalCtl, LocalOut, SinkEvent, LOCAL_SINK_NAME};
 pub use self::local_policy::LocalMuteState;
 use self::streams::{Capture, CaptureSlot, MicSlot, VirtualMic};
-use self::volume::{PropsUpdate, VolumeWriter};
+use self::volume::{capture_gain, PropsUpdate, VolumeWriter};
 
 /// `node.name` of the virtual microphone (the Linux counterpart of VB-CABLE's "CABLE Output").
 pub const MIC_NODE_NAME: &str = "audiobridge_mic";
@@ -249,6 +249,7 @@ fn supervise(
         hooks,
         capture_slot: Arc::new(Mutex::new(Some(capture))),
         mic_slot: Arc::new(Mutex::new(Some(playout))),
+        capture_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
         writer: VolumeWriter::spawn(),
         desired: Desired::default(),
         reported_devices: None,
@@ -288,6 +289,8 @@ struct Engine {
     hooks: Hooks,
     capture_slot: CaptureSlot,
     mic_slot: MicSlot,
+    /// Gain the loopback applies (`f32` bits), see [`volume::capture_gain`].
+    capture_gain: Arc<AtomicU32>,
     writer: VolumeWriter,
     desired: Desired,
     reported_devices: Option<DeviceSummary>,
@@ -324,14 +327,17 @@ impl Engine {
     }
 }
 
-/// The PC output ([`Session::volume_sink`]), bound to follow its `Props` (volume, mute).
+/// The default sink (the PC volume control's target; while local mute holds, our
+/// `audiobridge_out`), bound to follow its `Props` (volume, mute).
 struct SinkWatch {
     id: u32,
+    /// Our `audiobridge_out`: its monitor always carries its volume.
+    is_local_out: bool,
     volume: Option<Volume>,
+    /// Exact linear channel volume (max over channels) of the last `Props`.
+    linear: Option<f32>,
     /// Last reported `monitor.channel-volumes` (`None` until a `Props` carries it).
     monitor_volumes: Option<bool>,
-    /// Warned that this output's monitor carries its volume (`monitor.channel-volumes`).
-    monitor_warned: bool,
     _listener: NodeListener,
     _node: Node,
 }
@@ -632,11 +638,9 @@ impl Inner {
             Ev::Props(node, update) => {
                 if let Some(w) = s.sink.as_mut().filter(|w| w.id == node) {
                     w.volume = update.apply(w.volume);
-                    if update.monitor_volumes.is_some() {
-                        w.monitor_volumes = update.monitor_volumes;
-                    }
+                    w.linear = update.linear.or(w.linear);
+                    w.monitor_volumes = update.monitor_volumes.or(w.monitor_volumes);
                 }
-                s.warn_post_fader();
             }
             Ev::MicState(state) => {
                 tracing::debug!("virtual mic: {state:?}");
@@ -731,17 +735,16 @@ impl Inner {
 
         // Never bound: our node right after its destroy, still the default in the registry cache.
         let default_sink = s.graph.default_sink().map(|(id, _)| id).filter(|id| !s.local.destroying(*id));
-        let volume_sink = s.volume_sink(&engine.local);
-        if s.sink.as_ref().map(|w| w.id) != volume_sink {
+        if s.sink.as_ref().map(|w| w.id) != default_sink {
             engine.writer.invalidate();
             let had = s.sink.take().is_some();
-            s.sink = volume_sink.and_then(|id| s.watch_sink(id, ctx));
+            s.sink = default_sink.and_then(|id| s.watch_sink(id, ctx));
             match &s.sink {
                 Some(w) => {
                     let name = s.graph.nodes.get(&w.id).map_or("-", |n| n.name.as_str());
                     tracing::info!(sink = name, "PC volume follows this output");
                 }
-                None if had && volume_sink.is_none() => tracing::info!(sink = "-", "PC volume follows this output"),
+                None if had && default_sink.is_none() => tracing::info!(sink = "-", "PC volume follows this output"),
                 None => {}
             }
         }
@@ -763,7 +766,7 @@ impl Inner {
         let want_pc = engine.desired.connected && engine.desired.pc_audio && default_sink.is_some();
         if want_pc && s.capture.is_none() && !s.capture_failed {
             let post = ctx.poster();
-            match Capture::connect(&s.core, engine.capture_slot.clone(), move |st| post(Ev::CaptureState(st))) {
+            match Capture::connect(&s.core, engine.capture_slot.clone(), engine.capture_gain.clone(), move |st| post(Ev::CaptureState(st))) {
                 Ok(c) => s.capture = Some(c),
                 Err(e) => {
                     tracing::warn!("loopback: {e:#}; retrying in {RETRY:?}");
@@ -774,7 +777,11 @@ impl Inner {
             tracing::info!("loopback stopped");
         }
 
-        s.warn_post_fader();
+        // PC volume × app volume reach the phone: scaled here unless the monitor already is.
+        let gain = s.sink.as_ref().map_or(1.0, |w| {
+            capture_gain(w.linear, w.volume.is_some_and(|v| v.muted), w.monitor_volumes, w.is_local_out)
+        });
+        engine.capture_gain.store(gain.to_bits(), Ordering::Relaxed);
         engine.demand = s.graph.mic_demand(s.mic_streaming);
         let volume = s.sink.as_ref().and_then(|w| w.volume);
         engine.report(volume);
@@ -785,21 +792,6 @@ impl Session {
     fn quit(&self) {
         if let Some(l) = self.mainloop.upgrade() {
             l.quit();
-        }
-    }
-
-    /// Warns once when the PC output is the default (mode off the loopback records its monitor)
-    /// and its monitor is post-fader (`monitor.channel-volumes=true`; other virtual sinks,
-    /// hardware outputs default to `false`): the phone then gets the PC volume and mute too.
-    /// Checked on `Props` and on every refresh, so leaving local mute back to this output warns
-    /// without a new `Props`. Its properties are not ours to change.
-    fn warn_post_fader(&mut self) {
-        let default_sink = self.graph.default_sink().map(|(id, _)| id);
-        let Some(w) = self.sink.as_mut() else { return };
-        if default_sink == Some(w.id) && w.monitor_volumes == Some(true) && !w.monitor_warned {
-            w.monitor_warned = true;
-            let name = self.graph.nodes.get(&w.id).map_or("-", |n| n.name.as_str());
-            tracing::warn!(sink = name, "this output's monitor follows its volume (monitor.channel-volumes=true): the phone gets the PC volume and mute too");
         }
     }
 
@@ -882,14 +874,6 @@ impl Session {
         self.ready_since = None;
     }
 
-    /// The real output whose volume/mute the PC volume control reads and writes: the default
-    /// sink, or while it is our `audiobridge_out` the output local mute will restore.
-    fn volume_sink(&self, local: &LocalCtl) -> Option<u32> {
-        self.graph
-            .volume_sink(self.ready_since.is_some(), |real| local.volume_sink(Some(LOCAL_SINK_NAME), real))
-            .filter(|id| !self.local.destroying(*id))
-    }
-
     fn watch_sink(&self, id: u32, ctx: &Rc<Ctx>) -> Option<SinkWatch> {
         let global = self.globals.get(&id)?;
         let node: Node = match self.registry.bind(global) {
@@ -911,7 +895,8 @@ impl Session {
             })
             .register();
         node.subscribe_params(&[ParamType::Props]);
-        Some(SinkWatch { id, volume: None, monitor_volumes: None, monitor_warned: false, _listener: listener, _node: node })
+        let is_local_out = self.graph.nodes.get(&id).is_some_and(|n| n.name == LOCAL_SINK_NAME);
+        Some(SinkWatch { id, is_local_out, volume: None, linear: None, monitor_volumes: None, _listener: listener, _node: node })
     }
 }
 

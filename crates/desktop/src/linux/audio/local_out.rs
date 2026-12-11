@@ -81,11 +81,6 @@ impl LocalCtl {
         self.policy.graph_reset();
     }
 
-    /// The real sink the PC volume reads and writes (see [`LocalPolicy::volume_sink`]).
-    pub fn volume_sink<'a>(&'a self, effective: Option<&'a str>, real: &[&'a str]) -> Option<&'a str> {
-        self.policy.volume_sink(effective, real)
-    }
-
     pub fn stop(&mut self) {
         self.stop_by.get_or_insert(Instant::now() + STOP_WAIT);
     }
@@ -357,12 +352,13 @@ fn create(s: &mut Session, events: &AudioSender) {
         *pw::keys::MEDIA_CLASS => "Audio/Sink",
         "audio.position" => "FL,FR",
         "audio.rate" => "48000",
-        // The monitor (what the loopback sends to the phone) stays at unity whatever this sink's
-        // volume/mute: volume keys and the panel act on the default sink, and they must neither
-        // fade nor silence the phone. The PC volume controls the real output instead
-        // (`LocalPolicy::volume_sink`). Measured on PipeWire 1.6.12: `false` keeps the monitor at
-        // full level at volume 0 and muted; `true` scales and silences it.
-        "monitor.channel-volumes" => "false",
+        // Post-fader monitor: as the default sink it is the PC volume control's target (keys,
+        // panel, «Громкость компьютера»), and the phone hears that volume and mute. PipeWire
+        // scales the monitor itself, so the loopback leaves it at unity (`capture_gain`).
+        "monitor.channel-volumes" => "true",
+        // Every takeover starts at unity: a mute or 0 % saved by WirePlumber from an earlier
+        // session must not leave the phone silent from the start.
+        "state.restore-props" => "false",
         // Only our explicit choice makes it the default, never WirePlumber's own fallback.
         "priority.session" => "0",
         "device.icon-name" => "phone",

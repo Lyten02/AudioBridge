@@ -152,22 +152,6 @@ impl Graph {
         self.find_sink(self.defaults.sink.as_deref()?)
     }
 
-    /// The PC output the volume control reads and writes: the default sink, or while that is our
-    /// `audiobridge_out` the real sink `restore` picks from [`Self::real_sinks`] (local mute's
-    /// restore target). That pick waits for a complete snapshot (`ready`): a remembered sink may
-    /// still be announced, and a provisional fallback must not take a write meant for it.
-    pub fn volume_sink<'a>(&'a self, ready: bool, restore: impl FnOnce(&[&'a str]) -> Option<&'a str>) -> Option<u32> {
-        let (id, node) = self.default_sink()?;
-        if node.name != LOCAL_SINK_NAME {
-            return Some(id);
-        }
-        if !ready {
-            return None;
-        }
-        let real: Vec<&str> = self.real_sinks().collect();
-        self.find_sink(restore(&real)?).map(|(id, _)| id)
-    }
-
     /// The user's playback devices: every sink except AudioBridge's own nodes.
     fn user_sinks(&self) -> impl Iterator<Item = &NodeEntry> {
         self.nodes.values().filter(|n| n.is_sink() && n.name != MIC_NODE_NAME && n.name != LOCAL_SINK_NAME)
@@ -375,30 +359,6 @@ mod tests {
         g.add_node(52, Some("D"), None, Some("Audio/Duplex"));
         assert_eq!(g.find_sink("D").map(|(id, _)| id), Some(52));
         assert_eq!(g.find_source("D").map(|(id, _)| id), Some(52));
-    }
-
-    #[test]
-    fn pc_volume_target_is_the_playback_node_of_its_name() {
-        let mut g = graph();
-        g.add_node(50, Some("X"), Some("X in"), Some("Audio/Source"));
-        g.add_node(51, Some("X"), Some("X out"), Some("Audio/Sink"));
-        g.add_node(52, Some("D"), None, Some("Audio/Duplex"));
-        // Mode off: the default sink itself, whatever the snapshot.
-        g.defaults.apply("default.audio.sink", Some(&node_name_json("X")));
-        assert_eq!(g.volume_sink(false, |_| unreachable!()), Some(51));
-        g.defaults.apply("default.audio.sink", Some(&node_name_json("D")));
-        assert_eq!(g.volume_sink(true, |_| unreachable!()), Some(52));
-        // Local mute: our sink is the default; the restore target by name, playback side only.
-        g.add_node(53, Some(LOCAL_SINK_NAME), None, Some("Audio/Sink"));
-        g.defaults.apply("default.audio.sink", Some(&node_name_json(LOCAL_SINK_NAME)));
-        assert_eq!(g.volume_sink(false, |real| real.iter().copied().find(|n| *n == "X")), None, "no provisional target before the snapshot");
-        assert_eq!(g.volume_sink(true, |real| real.iter().copied().find(|n| *n == "X")), Some(51), "never the source 50");
-        assert_eq!(g.volume_sink(true, |real| real.iter().copied().find(|n| *n == "D")), Some(52));
-        assert_eq!(g.volume_sink(true, |_| None), None);
-        // The restore target's sink unplugged: the same-named source is not offered at all.
-        g.remove(51);
-        assert!(!g.real_sinks().any(|n| n == "X"));
-        assert_eq!(g.volume_sink(true, |_| Some("X")), None);
     }
 
     #[test]

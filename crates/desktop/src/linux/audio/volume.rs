@@ -1,5 +1,5 @@
-//! Volume of the PC output ([`super::Session`]'s volume sink: the default sink, or while local
-//! mute holds the default the real output it restores). Reading: the node's `Props` param (PipeWire pushes every change,
+//! Volume of the PC output (the default sink; while local mute holds, our `audiobridge_out`)
+//! and the gain it puts on the phone's stream ([`capture_gain`]). Reading: the node's `Props` param (PipeWire pushes every change,
 //! from us, the desktop's mixer or media keys). Writing: `wpctl`, which goes through
 //! WirePlumber's mixer API and so updates hardware routes the same way every desktop mixer does.
 
@@ -27,7 +27,9 @@ pub fn parse_props(pod: &Pod) -> Option<PropsUpdate> {
     for prop in object.properties {
         match (prop.key, prop.value) {
             (key, Value::ValueArray(ValueArray::Float(v))) if key == SPA_PROP_channelVolumes && !v.is_empty() => {
-                update.level = Some(level_from_linear(v.iter().copied().fold(0.0, f32::max)));
+                let linear = v.iter().copied().fold(0.0, f32::max);
+                update.linear = Some(linear);
+                update.level = Some(level_from_linear(linear));
             }
             (key, Value::Bool(m)) if key == SPA_PROP_mute => update.muted = Some(m),
             // `params` is a struct of key/value pairs: [String key, value, String key, value, ...].
@@ -43,9 +45,11 @@ pub fn parse_props(pod: &Pod) -> Option<PropsUpdate> {
     (update.level.is_some() || update.muted.is_some() || update.monitor_volumes.is_some()).then_some(update)
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PropsUpdate {
     pub level: Option<u8>,
+    /// Exact linear channel volume (max over channels), before rounding into `level`.
+    pub linear: Option<f32>,
     pub muted: Option<bool>,
     /// `monitor.channel-volumes`: the sink's monitor (what the loopback captures) follows its
     /// volume and mute. PipeWire's default for hardware outputs is `false`.
@@ -58,6 +62,20 @@ impl PropsUpdate {
         let level = self.level.or(current.map(|v| v.level))?;
         let muted = self.muted.or(current.map(|v| v.muted)).unwrap_or(false);
         Some(Volume { level, muted })
+    }
+}
+
+/// Gain the loopback applies to the default sink's monitor so the phone hears app × PC volume.
+/// A post-fader monitor (`monitor.channel-volumes=true`, always our `audiobridge_out`) already
+/// carries the sink's volume and mute: unity, never twice. A pre-fader one (hardware outputs'
+/// default) carries neither: the sink's linear volume, silence when muted.
+pub fn capture_gain(linear: Option<f32>, muted: bool, monitor_volumes: Option<bool>, is_local_out: bool) -> f32 {
+    if is_local_out || monitor_volumes == Some(true) {
+        1.0
+    } else if muted {
+        0.0
+    } else {
+        linear.filter(|v| v.is_finite()).map_or(1.0, |v| v.clamp(0.0, 1.0))
     }
 }
 
@@ -194,10 +212,26 @@ mod tests {
     #[test]
     fn partial_props_updates_keep_the_other_half() {
         let before = Some(Volume { level: 40, muted: false });
-        let update = |level, muted| PropsUpdate { level, muted, monitor_volumes: None };
+        let update = |level, muted| PropsUpdate { level, muted, ..PropsUpdate::default() };
         assert_eq!(update(None, Some(true)).apply(before), Some(Volume { level: 40, muted: true }));
         assert_eq!(update(Some(70), None).apply(before), Some(Volume { level: 70, muted: false }));
         assert_eq!(update(None, Some(true)).apply(None), None);
+    }
+
+    #[test]
+    fn pre_fader_outputs_scale_the_phone_stream_post_fader_ones_never_twice() {
+        let pre = |linear, muted| capture_gain(linear, muted, Some(false), false);
+        assert_eq!(pre(Some(1.0), false), 1.0);
+        assert_eq!(pre(Some(0.125), false), 0.125, "50 % on the mixer's cubic scale");
+        assert_eq!(pre(Some(0.0), false), 0.0);
+        assert_eq!(pre(Some(0.512), true), 0.0, "muted: silence");
+        assert_eq!(pre(Some(f32::NAN), false), 1.0);
+        assert_eq!(pre(Some(2.0), false), 1.0, "software boost is not passed on");
+        assert_eq!(pre(None, false), 1.0, "unknown yet");
+        assert_eq!(capture_gain(Some(0.125), false, None, false), 0.125, "monitor mode unknown: pre-fader default");
+        // The monitor already carries volume and mute.
+        assert_eq!(capture_gain(Some(0.125), true, Some(true), false), 1.0);
+        assert_eq!(capture_gain(Some(0.125), true, None, true), 1.0, "audiobridge_out, before its Props");
     }
 
     fn run_queued(ops: &[Op], generation: u64) -> Vec<String> {

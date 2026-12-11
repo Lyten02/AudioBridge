@@ -6,6 +6,7 @@
 //! data thread only ever `try_lock`s them (never waits) and the engine never locks them while a
 //! stream is connected. Neither callback allocates.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
@@ -26,6 +27,10 @@ const RATE: u32 = 48_000;
 const LATENCY: &str = "480/48000";
 /// Largest block handled per callback (samples); bigger buffers are processed in pieces.
 const SCRATCH: usize = 8192;
+/// Capture channels (FL, FR).
+const CHANNELS: usize = 2;
+/// A gain change fades over 10 ms instead of clicking.
+const RAMP_FRAMES: u32 = 480;
 
 pub type CaptureSlot = Arc<Mutex<Option<CaptureHandle>>>;
 pub type MicSlot = Arc<Mutex<Option<PlayoutHandle>>>;
@@ -71,6 +76,27 @@ impl<D> Drop for Connected<D> {
 struct CaptureData {
     slot: CaptureSlot,
     scratch: Vec<f32>,
+    /// Target gain (`f32` bits) from the engine; `current` ramps toward it.
+    gain: Arc<AtomicU32>,
+    current: f32,
+}
+
+/// Scales interleaved `samples` toward `target`, moving `current` by `1 / ramp_frames` per frame
+/// (every channel of a frame gets the same gain). Unity and silence skip the per-sample work.
+pub fn apply_gain_ramp(samples: &mut [f32], current: &mut f32, target: f32, channels: usize, ramp_frames: u32) {
+    if *current == target {
+        if target == 0.0 {
+            samples.fill(0.0);
+        } else if target != 1.0 {
+            samples.iter_mut().for_each(|s| *s *= target);
+        }
+        return;
+    }
+    let step = 1.0 / ramp_frames.max(1) as f32;
+    for frame in samples.chunks_mut(channels.max(1)) {
+        *current = if *current < target { (*current + step).min(target) } else { (*current - step).max(target) };
+        frame.iter_mut().for_each(|s| *s *= *current);
+    }
 }
 
 /// Loopback capture of the default sink's monitor (`stream.capture.sink`). Without a target the
@@ -82,7 +108,11 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn connect(core: &CoreRc, slot: CaptureSlot, on_state: impl Fn(StreamState) + 'static) -> Result<Self> {
+    pub fn connect(
+        core: &CoreRc,
+        slot: CaptureSlot,
+        gain: Arc<AtomicU32>,
+        on_state: impl Fn(StreamState) + 'static) -> Result<Self> {
         let stream = StreamRc::new(
             core.clone(),
             "audiobridge-capture",
@@ -102,7 +132,8 @@ impl Capture {
             },
         )
         .context("creating the capture stream")?;
-        let data = CaptureData { slot, scratch: vec![0.0; SCRATCH] };
+        let current = f32::from_bits(gain.load(Ordering::Relaxed));
+        let data = CaptureData { slot, scratch: vec![0.0; SCRATCH], gain, current };
         let process = stream
             .add_local_listener_with_user_data(data)
             .process(|stream, data| {
@@ -114,11 +145,13 @@ impl Capture {
                 let bytes = &bytes[offset.min(end)..end];
                 let Ok(mut guard) = data.slot.try_lock() else { return };
                 let Some(handle) = guard.as_mut() else { return };
+                let target = f32::from_bits(data.gain.load(Ordering::Relaxed));
                 for block in bytes.chunks(SCRATCH * 4) {
                     let n = block.len() / 4;
                     for (dst, src) in data.scratch[..n].iter_mut().zip(block.as_chunks::<4>().0) {
                         *dst = f32::from_le_bytes(*src);
                     }
+                    apply_gain_ramp(&mut data.scratch[..n], &mut data.current, target, CHANNELS, RAMP_FRAMES);
                     handle.push(&data.scratch[..n]);
                 }
             })
@@ -225,5 +258,45 @@ impl VirtualMic {
             .connect(Direction::Output, None, StreamFlags::MAP_BUFFERS | StreamFlags::RT_PROCESS, &mut params)
             .context("connecting the virtual microphone")?;
         Ok(Self { _connected: connected })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gain_ramps_over_ten_ms_with_one_gain_per_frame() {
+        let mut current = 1.0;
+        let mut samples = vec![1.0; 2 * 600];
+        apply_gain_ramp(&mut samples, &mut current, 0.0, 2, 480);
+        assert_eq!(current, 0.0, "converged");
+        for frame in samples.chunks(2) {
+            assert_eq!(frame[0], frame[1], "L and R share the frame's gain");
+        }
+        assert!((samples[0] - (1.0 - 1.0 / 480.0)).abs() < 1e-6, "first frame one step down");
+        assert!(samples[2 * 478] > 0.0, "still fading before 480 frames");
+        assert_eq!(samples[2 * 479], 0.0, "reached after 480 frames (10 ms at 48 kHz)");
+        assert!(samples[2 * 480..].iter().all(|s| *s == 0.0));
+        // Back up to a partial target, then held there.
+        let mut samples = vec![0.5; 2 * 480];
+        apply_gain_ramp(&mut samples, &mut current, 0.25, 2, 480);
+        assert_eq!(current, 0.25);
+        assert_eq!(samples[2 * 479], 0.5 * 0.25);
+    }
+
+    #[test]
+    fn unity_and_silence_fast_paths() {
+        let mut current = 1.0;
+        let mut samples = vec![0.3, -0.7, 0.1, 0.9];
+        apply_gain_ramp(&mut samples, &mut current, 1.0, 2, 480);
+        assert_eq!(samples, [0.3, -0.7, 0.1, 0.9]);
+        let mut current = 0.0;
+        apply_gain_ramp(&mut samples, &mut current, 0.0, 2, 480);
+        assert_eq!(samples, [0.0; 4]);
+        let mut current = 0.5;
+        let mut samples = vec![0.5, -0.5];
+        apply_gain_ramp(&mut samples, &mut current, 0.5, 2, 480);
+        assert_eq!(samples, [0.25, -0.25]);
     }
 }
