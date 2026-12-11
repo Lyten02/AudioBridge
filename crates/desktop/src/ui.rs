@@ -68,6 +68,11 @@ const PAD: f32 = 16.0;
 const GAP: f32 = 12.0;
 const TILE_H: f32 = 148.0;
 
+/// «Только на телефоне» row (Linux local mute).
+#[cfg(target_os = "linux")]
+#[path = "linux/ui_local_mute.rs"]
+mod local_mute;
+
 /// Opens the window and blocks until it is closed (the app keeps running in the tray).
 pub fn run_window() {
     let viewport = egui::ViewportBuilder::default()
@@ -527,6 +532,8 @@ impl eframe::App for UiApp {
                 } else if !connected || self.show_qr {
                     warnings(ui, &devices, &settings);
                     self.qr_card(ui, pairing.as_deref(), connected, &status);
+                    #[cfg(target_os = "linux")]
+                    local_mute::row(ui, &settings, &status);
                 } else {
                     warnings(ui, &devices, &settings);
                     connected_cards(ui, &status, &settings, &devices, &mut self.volume_edit);
@@ -698,6 +705,8 @@ fn connected_cards(
         sh.set_mic(!settings.mic_enabled);
     }
 
+    #[cfg(target_os = "linux")]
+    local_mute::row(ui, settings, status);
     controls_card(ui, status, devices, edit);
 
     // numbers

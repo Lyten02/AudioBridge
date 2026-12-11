@@ -1,10 +1,13 @@
 //! Audio engine (Linux): one thread runs a PipeWire main loop. It keeps the virtual microphone
 //! node alive, captures the default sink's monitor while the phone wants PC audio, follows the
-//! default sink's volume, and reports devices, mic demand and volume through [`Hooks`]. Every
-//! input is an event (registry, metadata, params, stream states, commands); nothing is polled.
+//! default sink's volume, runs the «Только на телефоне» mode (`local_out` + `local_policy`), and
+//! reports devices, mic demand, volume and that mode through [`Hooks`]. Every input is an event
+//! (registry, metadata, params, stream states, commands); nothing is polled.
 //! If PipeWire goes away the engine reconnects every [`RETRY`].
 
 mod graph;
+mod local_out;
+mod local_policy;
 mod oneshot;
 mod streams;
 mod volume;
@@ -34,6 +37,8 @@ use pw::types::ObjectType;
 pub use crate::endpoints::DeviceSummary;
 
 use self::graph::Graph;
+use self::local_out::{LocalCtl, LocalOut};
+pub use self::local_policy::LocalMuteState;
 use self::streams::{Capture, CaptureSlot, MicSlot, VirtualMic};
 use self::volume::{PropsUpdate, VolumeWriter};
 
@@ -48,6 +53,8 @@ pub struct Desired {
     pub connected: bool,
     pub pc_audio: bool,
     pub mic_active: bool,
+    /// Settings: «Только на телефоне» (PC audio goes to the phone only, the speakers stay silent).
+    pub local_mute: bool,
 }
 
 pub enum AudioMsg {
@@ -58,6 +65,10 @@ pub enum AudioMsg {
     SetVolume(u8),
     /// Mute/unmute the default playback device.
     SetMute(bool),
+    /// The remembered user playback device (settings): where local mute restores the default.
+    LastRender(Option<String>),
+    /// Internal: a local-mute deadline (grace, restore, shutdown) is due.
+    Wake,
     Shutdown,
 }
 
@@ -69,6 +80,8 @@ pub struct Hooks {
     pub on_demand: Box<dyn Fn(bool) + Send>,
     /// Default playback device volume, called on change only (`None` without a default device).
     pub on_volume: Box<dyn Fn(Option<Volume>) + Send>,
+    /// «Только на телефоне» state, called on change only.
+    pub on_local_mute: Box<dyn Fn(LocalMuteState) + Send>,
 }
 
 const RETRY: Duration = Duration::from_secs(2);
@@ -102,7 +115,10 @@ impl AudioEngine {
         let thread_stop = stop.clone();
         let join = std::thread::Builder::new()
             .name("audio-supervisor".into())
-            .spawn(move || supervise(rx, &thread_stop, capture, playout, hooks))?;
+            .spawn({
+                let wake = tx.clone();
+                move || supervise(rx, wake, &thread_stop, capture, playout, hooks)
+            })?;
         Ok(Self { tx, stop, join })
     }
 
@@ -119,6 +135,7 @@ impl AudioEngine {
 
 fn supervise(
     mut rx: pw::channel::Receiver<AudioMsg>,
+    wake: AudioSender,
     stop: &AtomicBool,
     capture: CaptureHandle,
     playout: PlayoutHandle,
@@ -136,6 +153,7 @@ fn supervise(
         demand: false,
         reported_demand: None,
         shutdown: false,
+        local: LocalCtl::new(wake),
     };
     let mut failures = 0u32;
     while !stop.load(Ordering::SeqCst) {
@@ -175,12 +193,14 @@ struct Engine {
     demand: bool,
     reported_demand: Option<bool>,
     shutdown: bool,
+    local: LocalCtl,
 }
 
 impl Engine {
     /// PipeWire went away: the virtual mic is gone with it, and so is the volume.
     fn disconnected(&mut self) {
         self.demand = false;
+        self.local.reconnected();
         self.report(None);
     }
 
@@ -230,6 +250,7 @@ struct Session {
     mic: Option<VirtualMic>,
     mic_failed: bool,
     mic_streaming: bool,
+    local: LocalOut,
     lost: Option<String>,
 }
 
@@ -238,6 +259,9 @@ enum Ev {
     Removed(u32),
     LinkActive(u32, bool),
     Meta(String, Option<String>),
+    /// `target.object`/`target.node` of a stream node in the `default` metadata.
+    StreamTarget(u32, Option<String>),
+    LocalSinkFailed(String),
     Props(u32, PropsUpdate),
     MicState(StreamState),
     CaptureState(StreamState),
@@ -327,6 +351,7 @@ fn run_session(engine: Engine, rx: pw::channel::Receiver<AudioMsg>) -> Back {
         mic: None,
         mic_failed: false,
         mic_streaming: false,
+        local: LocalOut::default(),
         lost: None,
     };
     let ctx = Rc::new(Ctx {
@@ -389,6 +414,7 @@ fn run_session(engine: Engine, rx: pw::channel::Receiver<AudioMsg>) -> Back {
         s.mic = None;
         s.sink = None;
         s.metadata = None;
+        s.local = LocalOut::default();
         s.links.clear();
     }
     let ctx = match Rc::try_unwrap(ctx) {
@@ -417,6 +443,7 @@ impl Inner {
                 s.graph.remove(id);
                 s.links.remove(&id);
                 s.globals.remove(&id);
+                s.local.removed(id);
                 if s.sink.as_ref().is_some_and(|w| w.id == id) {
                     s.sink = None;
                 }
@@ -428,6 +455,8 @@ impl Inner {
             Ev::Meta(key, value) => {
                 s.graph.defaults.apply(&key, value.as_deref());
             }
+            Ev::StreamTarget(id, value) => s.local.target_changed(id, value.as_deref()),
+            Ev::LocalSinkFailed(reason) => s.local.failed(&reason),
             Ev::Props(node, update) => {
                 if let Some(w) = s.sink.as_mut().filter(|w| w.id == node) {
                     w.volume = update.apply(w.volume);
@@ -464,9 +493,12 @@ impl Inner {
                 Some(w) => engine.writer.set_mute(w.id, muted),
                 None => tracing::info!("mute request dropped: no default playback device"),
             },
+            Ev::Msg(AudioMsg::LastRender(sink)) => engine.local.remember(sink),
+            Ev::Msg(AudioMsg::Wake) => engine.local.woke(),
+            // Quits from `refresh` once local mute is undone (restore before destroy).
             Ev::Msg(AudioMsg::Shutdown) => {
                 engine.shutdown = true;
-                s.quit();
+                engine.local.stop();
             }
             Ev::Lost(reason) => {
                 s.lost = Some(reason);
@@ -475,6 +507,7 @@ impl Inner {
             Ev::Tick => {
                 s.capture_failed = false;
                 s.mic_failed = false;
+                s.local.retry();
             }
         }
     }
@@ -482,7 +515,13 @@ impl Inner {
     /// Brings streams, the volume watch and the reports in line with the current state.
     fn refresh(&mut self, ctx: &Rc<Ctx>) {
         let (engine, s) = (&mut self.engine, &mut self.session);
-        if engine.shutdown || s.lost.is_some() {
+        if s.lost.is_some() {
+            return;
+        }
+        if engine.shutdown {
+            if local_out::step(engine, s, ctx) {
+                s.quit();
+            }
             return;
         }
         let summary = s.graph.summary();
@@ -491,6 +530,7 @@ impl Inner {
             (engine.hooks.on_devices)(&summary);
             engine.reported_devices = Some(summary);
         }
+        local_out::step(engine, s, ctx);
 
         let default_sink = s.graph.default_sink().map(|(id, _)| id);
         if s.sink.as_ref().map(|w| w.id) != default_sink {
@@ -542,6 +582,7 @@ impl Session {
         let get = |k: &str| obj.props.as_ref().and_then(|p| p.get(k));
         match obj.type_ {
             ObjectType::Node => {
+                self.local.node_added(obj.id, get);
                 let before = self.graph.nodes.len();
                 self.graph.add_node(obj.id, get("node.name"), get("node.description"), get("media.class"));
                 if self.graph.nodes.len() != before {
@@ -577,8 +618,12 @@ impl Session {
                 let listener = metadata
                     .add_listener_local()
                     .property(move |subject, key, _type, value| {
-                        if let (0, Some(key)) = (subject, key) {
-                            post(Ev::Meta(key.to_owned(), value.map(str::to_owned)));
+                        match (subject, key) {
+                            (0, Some(key)) => post(Ev::Meta(key.to_owned(), value.map(str::to_owned))),
+                            (id, Some("target.object" | "target.node")) => {
+                                post(Ev::StreamTarget(id, value.map(str::to_owned)))
+                            }
+                            _ => {}
                         }
                         0
                     })

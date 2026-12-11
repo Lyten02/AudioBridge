@@ -19,6 +19,10 @@ pub struct DeviceSummary {
     pub default_render_name: Option<String>,
     /// The default playback device is a VB-CABLE input (loopback would feed the mic back).
     pub default_is_cable: bool,
+    /// Linux: the configured or effective default sink is AudioBridge's own `audiobridge_out`
+    /// (local mute), which is never remembered or offered as the user's playback device.
+    #[cfg(target_os = "linux")]
+    pub default_render_is_ours: bool,
     pub cable_render_id: Option<String>,
     pub render_endpoints: Vec<EndpointInfo>,
     pub default_capture_id: Option<String>,

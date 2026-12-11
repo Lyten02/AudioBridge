@@ -20,6 +20,9 @@ pub struct Settings {
     /// Endpoint id of the last default recording device that was not VB-CABLE, restored when the
     /// virtual mic stops being the default microphone.
     pub last_default_capture: Option<String>,
+    /// Linux «Только на телефоне»: while PC audio goes to the phone, the PC's own speakers stay
+    /// silent (AudioBridge's null sink becomes the default output). Missing in older files = off.
+    pub local_mute: bool,
 }
 
 impl Default for Settings {
@@ -32,6 +35,7 @@ impl Default for Settings {
             resume_mic_default: false,
             last_default_render: None,
             last_default_capture: None,
+            local_mute: false,
         }
     }
 }
@@ -84,5 +88,16 @@ mod tests {
         let settings = Settings { service_enabled: false, mic_enabled: false, ..Settings::default() };
         let json = serde_json::to_vec(&settings).unwrap();
         assert_eq!(serde_json::from_slice::<Settings>(&json).unwrap(), settings);
+    }
+
+    #[test]
+    fn local_mute_is_off_for_old_files_and_roundtrips() {
+        let old = r#"{"pc_audio_enabled":true,"last_default_render":"alsa_output.pci-0000_00_1f.3.analog-stereo"}"#;
+        let settings: Settings = serde_json::from_str(old).unwrap();
+        assert!(!settings.local_mute);
+        assert_eq!(settings.last_default_render.as_deref(), Some("alsa_output.pci-0000_00_1f.3.analog-stereo"));
+        let on = Settings { local_mute: true, ..settings };
+        let json = serde_json::to_vec(&on).unwrap();
+        assert_eq!(serde_json::from_slice::<Settings>(&json).unwrap(), on);
     }
 }

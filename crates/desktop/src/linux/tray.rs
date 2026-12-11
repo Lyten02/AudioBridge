@@ -153,6 +153,14 @@ impl ksni::Tray for AppTray {
             }
             .into(),
             CheckmarkItem {
+                label: "Только на телефоне".into(),
+                enabled: s.service_enabled,
+                checked: s.local_mute,
+                activate: Box::new(move |_: &mut Self| shared().set_local_mute(!s.local_mute)),
+                ..Default::default()
+            }
+            .into(),
+            CheckmarkItem {
                 label: "Микрофон".into(),
                 enabled: s.service_enabled,
                 checked: s.mic_enabled,

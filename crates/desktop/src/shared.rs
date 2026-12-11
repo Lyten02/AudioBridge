@@ -16,6 +16,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
 };
 
+#[cfg(target_os = "linux")]
+use crate::audio::LocalMuteState;
 use crate::audio::{AudioMsg, AudioSender, Desired, DeviceSummary};
 #[cfg(windows)]
 use crate::cable_install::InstallState;
@@ -48,6 +50,10 @@ pub struct Shared {
     exiting: AtomicBool,
     service_generation: AtomicU64,
     audio_tx: Mutex<Option<AudioSender>>,
+    /// The last `Desired` sent to this service generation's engine.
+    last_desired: Mutex<Option<Desired>>,
+    #[cfg(target_os = "linux")]
+    local_mute_state: Mutex<LocalMuteState>,
     media_tx: Mutex<Option<crate::media::Sender>>,
     #[cfg(windows)]
     cable_install: Mutex<InstallState>,
@@ -89,6 +95,9 @@ pub fn init(
         exiting: AtomicBool::new(false),
         service_generation: AtomicU64::new(0),
         audio_tx: Mutex::new(None),
+        last_desired: Mutex::new(None),
+        #[cfg(target_os = "linux")]
+        local_mute_state: Mutex::new(LocalMuteState::Off),
         media_tx: Mutex::new(None),
         #[cfg(windows)]
         cable_install: Mutex::new(InstallState::Idle),
@@ -182,6 +191,10 @@ impl Shared {
         *lock(&self.status) = status;
         *lock(&self.audio_tx) = None;
         *lock(&self.media_tx) = None;
+        #[cfg(target_os = "linux")]
+        {
+            *lock(&self.local_mute_state) = LocalMuteState::Off;
+        }
         self.update_tray(false, "AudioBridge — Выключено".into());
         self.repaint();
     }
@@ -220,6 +233,50 @@ impl Shared {
                 Some(target) => self.restore_default_render(target.id.clone()),
                 None => tracing::warn!("default playback device is VB-CABLE and no other playback device is active"),
             }
+        }
+    }
+
+    /// «Только на телефоне» (Linux): the PC's speakers stay silent while its audio goes to the
+    /// phone. The engine applies it (see `linux/audio/local_policy.rs`).
+    #[cfg(target_os = "linux")]
+    pub fn set_local_mute(&self, on: bool) {
+        self.update_settings(|s| s.local_mute = on);
+        let audio = lock(&self.audio_tx).clone();
+        if let Some(audio) = audio {
+            self.push_desired(&audio);
+        }
+        self.refresh_tray();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn local_mute_state(&self) -> LocalMuteState {
+        *lock(&self.local_mute_state)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn set_local_mute_state(&self, state: LocalMuteState) {
+        *lock(&self.local_mute_state) = state;
+        self.repaint();
+    }
+
+    /// Tells the engine what to do now: the latest session status plus the settings it depends
+    /// on. Serialized and deduplicated, so the last message always reflects the latest state.
+    fn push_desired(&self, audio: &AudioSender) {
+        let mut last = lock(&self.last_desired);
+        let desired = {
+            let s = lock(&self.status);
+            Desired {
+                connected: s.state == ConnState::Connected,
+                pc_audio: s.pc_audio_enabled,
+                mic_active: s.mic.active,
+                #[cfg(target_os = "linux")]
+                local_mute: self.settings().local_mute,
+            }
+        };
+        if *last != Some(desired) {
+            tracing::info!("session: {desired:?}");
+            let _ = audio.send(AudioMsg::Desired(desired));
+            *last = Some(desired);
         }
     }
 
@@ -343,6 +400,9 @@ impl Shared {
         self.with_server(|s| s.set_mic_default(d.default_capture_is_cable));
         // Remember the user's own devices so a VB-CABLE default can be undone later.
         let render = d.default_render_id.as_ref().filter(|_| !d.default_is_cable);
+        // Our own silent output is never the user's device.
+        #[cfg(target_os = "linux")]
+        let render = render.filter(|_| !d.default_render_is_ours);
         let capture = d
             .default_capture_id
             .as_ref()
@@ -499,19 +559,14 @@ impl Shared {
         let mut status = server.status();
         let mut pairing = server.pairing();
         let mut requests = server.take_requests().expect("one request reader per service");
+        *lock(&self.last_desired) = None;
         let status_task = rt.spawn(async move {
-            let mut last = None;
             let mut mic_glitches = (0u64, 0u64);
             loop {
-                let (desired, connected, tip) = {
+                let (connected, tip) = {
                     let s = status.borrow_and_update();
                     *lock(&self.status) = s.clone();
                     let connected = s.state == ConnState::Connected;
-                    let desired = Desired {
-                        connected,
-                        pc_audio: s.pc_audio_enabled,
-                        mic_active: s.mic.active,
-                    };
                     let tip = match (&s.peer_name, connected) {
                         (Some(p), true) => format!("AudioBridge — Подключено: {p}"),
                         _ => "AudioBridge — Ожидание телефона".to_owned(),
@@ -530,13 +585,9 @@ impl Shared {
                         }
                         mic_glitches = glitches;
                     }
-                    (desired, connected, tip)
+                    (connected, tip)
                 };
-                if last != Some(desired) {
-                    tracing::info!("session: {desired:?}");
-                    let _ = audio.send(AudioMsg::Desired(desired));
-                    last = Some(desired);
-                }
+                self.push_desired(&audio);
                 self.update_tray(connected, tip);
                 self.repaint();
                 if status.changed().await.is_err() {

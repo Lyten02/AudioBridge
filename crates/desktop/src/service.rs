@@ -43,6 +43,8 @@ impl Running {
             on_devices: Box::new(|d| shared().set_devices(d)),
             on_demand: Box::new(|v| shared().set_mic_demand(v)),
             on_volume: Box::new(|v| shared().set_pc_volume_state(v)),
+            #[cfg(target_os = "linux")]
+            on_local_mute: Box::new(|state| shared().set_local_mute_state(state)),
         }) {
             Ok(audio) => audio,
             Err(error) => {
@@ -52,6 +54,9 @@ impl Running {
             }
         };
         sh.set_audio_sender(audio.sender());
+        // Where local mute (Linux) restores the default, also right after a crash left it ours.
+        #[cfg(target_os = "linux")]
+        let _ = audio.sender().send(crate::audio::AudioMsg::LastRender(settings.last_default_render.clone()));
         let watchers = sh.spawn_watchers(rt, audio.sender(), generation);
         tracing::info!("service started (generation={generation})");
         Ok(Self { audio, media, watchers })
@@ -117,6 +122,15 @@ fn restore_devices(enabled: bool) {
             set_default(&target.id, "playback");
         } else {
             tracing::warn!("cannot restore playback device: no non-CABLE endpoint");
+        }
+    }
+    // Local mute (Linux): the engine restores the real default before dropping its sink; this
+    // covers an engine that could not finish (no WirePlumber answer) or never ran.
+    #[cfg(target_os = "linux")]
+    if !enabled && devices.default_render_is_ours {
+        match devices.render_restore_candidate(settings.last_default_render.as_deref()) {
+            Some(target) => set_default(&target.id, "playback"),
+            None => tracing::warn!("cannot restore playback device: only AudioBridge's own output is left"),
         }
     }
 }

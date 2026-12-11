@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::endpoints::{DeviceSummary, EndpointInfo};
 
+use super::local_out::LOCAL_SINK_NAME;
 use super::MIC_NODE_NAME;
 
 /// A node of interest: an audio device (or a virtual device) apps can play to or record from.
@@ -38,6 +39,8 @@ pub struct Defaults {
     pub source: Option<String>,
     /// `default.configured.audio.source`: the user's choice (may name an absent node).
     pub configured_source: Option<String>,
+    /// `default.configured.audio.sink`: the user's (or the local-mute mode's) choice.
+    pub configured_sink: Option<String>,
 }
 
 impl Defaults {
@@ -48,6 +51,7 @@ impl Defaults {
             "default.audio.sink" => &mut self.sink,
             "default.audio.source" => &mut self.source,
             "default.configured.audio.source" => &mut self.configured_source,
+            "default.configured.audio.sink" => &mut self.configured_sink,
             _ => return false,
         };
         *slot = value.and_then(node_name_from_json);
@@ -127,16 +131,26 @@ impl Graph {
     }
 
     /// The sink the session manager uses for playback (what the loopback captures), if present.
+    /// While local mute is active this is our own `audiobridge_out`.
     pub fn default_sink(&self) -> Option<(u32, &NodeEntry)> {
         let name = self.defaults.sink.as_deref()?;
         self.find(name).filter(|(_, n)| n.is_sink())
     }
 
+    /// The user's playback devices: every sink except AudioBridge's own nodes.
+    fn user_sinks(&self) -> impl Iterator<Item = &NodeEntry> {
+        self.nodes.values().filter(|n| n.is_sink() && n.name != MIC_NODE_NAME && n.name != LOCAL_SINK_NAME)
+    }
+
+    /// Node names of [`Self::user_sinks`] (local-mute restore candidates).
+    pub fn real_sinks(&self) -> impl Iterator<Item = &str> {
+        self.user_sinks().map(|n| n.name.as_str())
+    }
+
     pub fn summary(&self) -> DeviceSummary {
-        let sinks = self.nodes.values().filter(|n| n.is_sink() && n.name != MIC_NODE_NAME);
         let sources = self.nodes.values().filter(|n| n.is_source());
         let render_endpoints: Vec<_> =
-            sinks.map(|n| EndpointInfo { id: n.name.clone(), name: n.label(), is_cable: false }).collect();
+            self.user_sinks().map(|n| EndpointInfo { id: n.name.clone(), name: n.label(), is_cable: false }).collect();
         let capture_endpoints: Vec<_> = sources
             .map(|n| EndpointInfo { id: n.name.clone(), name: n.label(), is_cable: n.name == MIC_NODE_NAME })
             .collect();
@@ -149,11 +163,16 @@ impl Graph {
         let mic_is_default = [&self.defaults.configured_source, &self.defaults.source]
             .into_iter()
             .any(|n| n.as_deref() == Some(MIC_NODE_NAME));
+        // Configured or effective: a crash leaves the configured key pointing at our absent node.
+        let render_is_ours = [&self.defaults.configured_sink, &self.defaults.sink]
+            .into_iter()
+            .any(|n| n.as_deref() == Some(LOCAL_SINK_NAME));
         DeviceSummary {
             default_render_id: sink.map(|n| n.name.clone()),
             default_render_name: sink.map(NodeEntry::label),
             // Our virtual mic is a source; it can never become the playback default.
             default_is_cable: false,
+            default_render_is_ours: render_is_ours,
             // The virtual mic is AudioBridge's own node: always available while the service runs,
             // and a default set to it applies as soon as it appears.
             cable_render_id: Some(MIC_NODE_NAME.to_owned()),
@@ -285,5 +304,37 @@ mod tests {
             g.remove(61);
             assert!(!g.mic_demand(true));
         }
+    }
+
+    #[test]
+    fn our_null_sink_is_never_a_restore_candidate_but_marks_the_default() {
+        let mut g = graph();
+        g.add_node(44, Some(LOCAL_SINK_NAME), Some("AudioBridge: только телефон"), Some("Audio/Sink"));
+        g.add_node(45, Some("alsa_output.hdmi"), Some("Monitor"), Some("Audio/Sink"));
+        g.defaults.apply("default.configured.audio.sink", Some(&node_name_json(LOCAL_SINK_NAME)));
+        g.defaults.apply("default.audio.sink", Some(&node_name_json(LOCAL_SINK_NAME)));
+        let s = g.summary();
+        assert!(s.default_render_is_ours);
+        // The loopback and the volume follow our sink while it is the default...
+        assert_eq!(g.default_sink().map(|(id, _)| id), Some(44));
+        // ...but it is never offered or remembered as the user's device.
+        let ids: Vec<_> = s.render_endpoints.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["alsa_output.speakers", "alsa_output.hdmi"]);
+        assert_eq!(g.real_sinks().collect::<Vec<_>>(), ids);
+        let restore = s.render_restore_candidate(Some(LOCAL_SINK_NAME)).map(|e| e.id.as_str());
+        assert_eq!(restore, Some("alsa_output.speakers"));
+    }
+
+    #[test]
+    fn configured_sink_left_by_a_crash_still_counts_as_ours() {
+        let mut g = graph();
+        // kill -9: our node is gone, WirePlumber fell back, the configured key still names it.
+        g.defaults.apply("default.configured.audio.sink", Some(&node_name_json(LOCAL_SINK_NAME)));
+        assert_eq!(g.defaults.configured_sink.as_deref(), Some(LOCAL_SINK_NAME));
+        assert!(g.summary().default_render_is_ours);
+        g.defaults.apply("default.configured.audio.sink", Some(&node_name_json("alsa_output.speakers")));
+        assert!(!g.summary().default_render_is_ours);
+        g.defaults.apply("default.configured.audio.sink", None);
+        assert_eq!(g.defaults.configured_sink, None);
     }
 }
