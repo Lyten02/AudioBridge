@@ -2,13 +2,16 @@ package app.audiobridge
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
@@ -22,6 +25,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -94,6 +98,31 @@ class BridgeService : Service() {
         }
     }
 
+    private val unlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_USER_PRESENT) tryPromoteMic()
+        }
+    }
+
+    private fun tryPromoteMic() {
+        val now = SystemClock.elapsedRealtime()
+        if (!WatchdogPolicy.shouldPromoteMic(
+                prefs.shouldRun(), prefs.micEnabled.value, hasRecordAudio(), isMicType(fgsType),
+                Settings.canDrawOverlays(this), getSystemService(KeyguardManager::class.java).isKeyguardLocked,
+                now, lastPromotion,
+            )
+        ) return
+        lastPromotion = now
+        try {
+            startActivity(
+                Intent(this, MicPromoteActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+            )
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Cannot launch mic promotion", e)
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -101,6 +130,9 @@ class BridgeService : Service() {
         prefs = Prefs.get(this)
         notifications = getSystemService(NotificationManager::class.java)
         audio = getSystemService(AudioManager::class.java)
+        ContextCompat.registerReceiver(
+            this, unlockReceiver, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         createChannel()
         Native.ensureInit(this)
         NativeBridge.setListener(statusListener)
@@ -129,6 +161,7 @@ class BridgeService : Service() {
         // Switched off by the user (or nothing paired): a sticky restart or a late start must not keep it running.
         // The foreground start above is still required before stopping (startForegroundService contract).
         if (!prefs.shouldRun()) {
+            WatchdogReceiver.schedule(this, false)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -144,10 +177,22 @@ class BridgeService : Service() {
             NativeBridge.setPeers(uris)
             appliedPeers = uris
         }
+        if (!running) WatchdogReceiver.schedule(this, true)
+        running = true
+        if (intent?.action == ACTION_WAKE) NativeBridge.networkChanged()
+        // Boot or a sticky restart can arrive after the first unlock broadcast.
+        if (intent?.action == ACTION_WAKE || intent?.action == null) tryPromoteMic()
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        WatchdogReceiver.schedule(this, prefs.shouldRun(), taskRemoved = true)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        running = false
+        unregisterReceiver(unlockReceiver)
         scope.cancel()
         headset.release()
         StatusHub.mediaTargetId.value = null
@@ -235,7 +280,7 @@ class BridgeService : Service() {
         if (fgsType == NOT_FOREGROUND) return
         Log.i(TAG, "mic switched ${if (on) "on" else "off"} by a PC")
         prefs.setMicEnabled(on)
-        updateForeground(promote = false)
+        if (updateForeground(promote = false) && on) tryPromoteMic()
     }
 
     private fun onStatusChanged(status: BridgeStatus) {
@@ -483,6 +528,9 @@ class BridgeService : Service() {
     // endregion
 
     companion object {
+        internal var running = false
+            private set
+        private var lastPromotion: Long? = null
         private const val TAG = "AudioBridge"
         private const val CHANNEL_ID = "status"
         private const val NOTIFICATION_ID = 1
@@ -510,6 +558,7 @@ class BridgeService : Service() {
         }
 
         fun stop(context: Context) {
+            WatchdogReceiver.schedule(context, false)
             context.stopService(Intent(context, BridgeService::class.java))
         }
     }
