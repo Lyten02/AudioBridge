@@ -30,9 +30,7 @@ class WatchdogReceiver : BroadcastReceiver() {
         val enabled = Prefs.get(context).shouldRun()
         // Rearm even if the system refuses this particular start.
         schedule(context, enabled)
-        if (WatchdogPolicy.shouldWake(enabled, BridgeService.running, StatusHub.status.value.connectedPeers.isNotEmpty())) {
-            wake(context)
-        }
+        if (WatchdogPolicy.shouldRestart(enabled, BridgeService.running)) wake(context)
     }
 
     companion object {

@@ -242,6 +242,28 @@ pub extern "system" fn Java_app_audiobridge_NativeBridge_networkChanged<'l>(_env
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_audiobridge_NativeBridge_setMetered<'l>(
+    _env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    metered: jboolean,
+) {
+    guard("setMetered", (), || {
+        if let Some(engine) = engine_or_log("setMetered") {
+            engine.send(Cmd::SetMetered(metered != JNI_FALSE));
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_audiobridge_NativeBridge_wake<'l>(_env: JNIEnv<'l>, _this: JObject<'l>) {
+    guard("wake", (), || {
+        if let Some(engine) = engine_or_log("wake") {
+            engine.send(Cmd::Wake);
+        }
+    })
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_audiobridge_NativeBridge_statusJson<'l>(
     mut env: JNIEnv<'l>,
     _this: JObject<'l>,

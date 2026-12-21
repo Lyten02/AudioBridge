@@ -34,7 +34,17 @@ object NativeBridge {
      */
     external fun controlPc(peerId: String, action: Int, value: Int)
 
+    /** The default network changed: PCs being searched for are retried at once. Does not end the dormant state. */
     external fun networkChanged()
+
+    /** The default network is metered (cellular): unreachable PCs are given up after about 30 s. */
+    external fun setMetered(metered: Boolean)
+
+    /**
+     * A PC may be reachable now: ends the dormant state and retries PCs waiting for their next attempt. Connected PCs
+     * are not disturbed.
+     */
+    external fun wake()
 
     external fun statusJson(): String
 

@@ -68,6 +68,8 @@ pub(crate) fn is_silent(frame: &[f32]) -> bool {
 pub(crate) struct TxStats {
     /// True while non-silent audio is being sent to this destination.
     pub(crate) active: AtomicBool,
+    /// Notified when `active` becomes true (wakes the idle stats loop).
+    pub(crate) started: tokio::sync::Notify,
     pub(crate) bytes: AtomicU64,
 }
 
@@ -231,7 +233,9 @@ fn sender_loop(stream: StreamId, mut consumer: Consumer<f32>, mut encoder: Encod
                             send(t, &marker);
                         }
                         send(t, &packet[..len]);
-                        t.stats.active.store(true, Ordering::Relaxed);
+                        if !t.stats.active.swap(true, Ordering::Relaxed) {
+                            t.stats.started.notify_one();
+                        }
                     }
                     seq = seq.wrapping_add(1);
                 }

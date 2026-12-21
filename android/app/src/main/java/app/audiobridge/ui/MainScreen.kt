@@ -320,6 +320,7 @@ private fun OverviewCard(rows: List<PcRow>, status: BridgeStatus, onMuteAll: (Bo
         allMuted -> R.string.overview_muted
         playing -> R.string.overview_audio_playing
         overall == Reachability.Connected -> R.string.overview_audio_idle
+        status.dormant -> R.string.overview_dormant_hint
         else -> R.string.overview_offline_hint
     }
     val muteLabel = when {

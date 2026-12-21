@@ -27,10 +27,9 @@ class WatchdogPolicyTest {
         assertEquals(900_000L, WatchdogPolicy.delayMillis(true, false))
     }
 
-    @Test fun watchdogSkipsHealthyConnectionsAndDisabledService() {
-        assertFalse(WatchdogPolicy.shouldWake(false, false, false))
-        assertFalse(WatchdogPolicy.shouldWake(true, true, true))
-        assertTrue(WatchdogPolicy.shouldWake(true, false, true))
-        assertTrue(WatchdogPolicy.shouldWake(true, true, false))
+    @Test fun watchdogOnlyRestoresAKilledProcess() {
+        assertFalse(WatchdogPolicy.shouldRestart(shouldRun = false, running = false))
+        assertFalse(WatchdogPolicy.shouldRestart(shouldRun = true, running = true))
+        assertTrue(WatchdogPolicy.shouldRestart(shouldRun = true, running = false))
     }
 }

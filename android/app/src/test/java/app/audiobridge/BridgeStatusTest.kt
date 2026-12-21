@@ -34,11 +34,12 @@ class BridgeStatusTest {
 
     private fun hub(
         state: String = "running",
+        dormant: Boolean = false,
         pcAudioActive: Boolean = true,
         micCapturing: Boolean = false,
         micWanted: Boolean = false,
         peers: List<String> = listOf(peer()),
-    ) = """{"state":"$state","micEnabled":true,"micCapturing":$micCapturing,"micWanted":$micWanted,
+    ) = """{"state":"$state","dormant":$dormant,"micEnabled":true,"micCapturing":$micCapturing,"micWanted":$micWanted,
         "pcAudioActive":$pcAudioActive,"peers":[${peers.joinToString(",")}]}"""
 
     @Test
@@ -60,6 +61,15 @@ class BridgeStatusTest {
         assertFalse(p.micDefault)
         assertEquals(64, p.pcVolume)
         assertFalse(p.pcMuted)
+    }
+
+    @Test
+    fun dormantHubHasOnlyOfflinePcs() {
+        val offline = peer(state = "reconnecting", path = "null", rtt = "null", pcActive = false)
+        val s = BridgeStatus.parse(hub(dormant = true, pcAudioActive = false, peers = listOf(offline)))
+        assertTrue(s.dormant)
+        assertFalse(s.isStreaming)
+        assertEquals(Reachability.Offline, s.peers.single().reachability)
     }
 
     @Test

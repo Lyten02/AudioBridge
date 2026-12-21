@@ -19,6 +19,7 @@ import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -67,6 +68,7 @@ class BridgeService : Service() {
 
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var connectLock: PowerManager.WakeLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     /** Last media volume percent handed to [NativeBridge.setVolume]. */
@@ -179,7 +181,14 @@ class BridgeService : Service() {
         }
         if (!running) WatchdogReceiver.schedule(this, true)
         running = true
-        if (intent?.action == ACTION_WAKE) NativeBridge.networkChanged()
+        when (intent?.action) {
+            ACTION_WAKE -> {
+                // The dial must finish with the screen off; nothing keeps the CPU awake until audio streams.
+                holdForConnect()
+                NativeBridge.wake()
+            }
+            ACTION_FOREGROUND, ACTION_ENABLE_MIC, ACTION_UNMUTE_ALL -> NativeBridge.wake()
+        }
         // Boot or a sticky restart can arrive after the first unlock broadcast.
         if (intent?.action == ACTION_WAKE || intent?.action == null) tryPromoteMic()
         return START_STICKY
@@ -208,6 +217,7 @@ class BridgeService : Service() {
         // Callbacks the native thread posts from now on must not touch the stopped service.
         fgsType = NOT_FOREGROUND
         setStreamingLocks(false)
+        connectLock?.takeIf { it.isHeld }?.release()
         StatusHub.status.value = BridgeStatus.IDLE
         StatusHub.micForeground.value = false
         super.onDestroy()
@@ -316,6 +326,15 @@ class BridgeService : Service() {
         wakeLock?.takeIf { it.isHeld }?.release()
     }
 
+    /** Keeps the CPU awake for one connection attempt after a wake request; released by its timeout. */
+    private fun holdForConnect() {
+        val lock = connectLock ?: getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AudioBridge:connect")
+            .apply { setReferenceCounted(false) }
+            .also { connectLock = it }
+        lock.acquire(CONNECT_HOLD_MS)
+    }
+
     private fun createWifiLock(): WifiManager.WifiLock {
         val wifi = applicationContext.getSystemService(WifiManager::class.java)
         val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -337,6 +356,20 @@ class BridgeService : Service() {
             private var current: Network? = null
             private var addresses: List<String> = emptyList()
             private var initial = true
+            private val link = LinkTracker()
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                // With a VPN the default network stays the same when Wi-Fi and cellular switch; its capabilities
+                // follow the network below it.
+                val change = link.update(
+                    wifi = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+                    metered = !networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+                ) ?: return
+                NativeBridge.setMetered(change.metered)
+                if (!change.first) NativeBridge.networkChanged()
+                if (change.joinedWifi) NativeBridge.wake()
+            }
 
             override fun onAvailable(network: Network) {
                 if (network == current) return
@@ -354,6 +387,7 @@ class BridgeService : Service() {
                 current = null
                 addresses = emptyList()
                 initial = false
+                link.lost()
                 NativeBridge.networkChanged()
             }
 
@@ -454,6 +488,7 @@ class BridgeService : Service() {
             onlyPath != null -> getString(R.string.notif_connected_one_path, connected[0].name, getString(pathLabel(onlyPath)))
             connected.isNotEmpty() -> getString(R.string.notif_connected, connected.joinToString(", ") { it.name })
             status.peers.any { it.reachability == Reachability.Connecting } -> getString(R.string.notif_connecting)
+            status.dormant -> getString(R.string.notif_dormant)
             else -> getString(R.string.notif_offline)
         }
     }
@@ -487,7 +522,10 @@ class BridgeService : Service() {
             else -> Unit
         }
 
-        if (allMuted()) {
+        // At most three actions are shown: with no PC to hear, "connect" replaces the mute action.
+        if (status.dormant) {
+            builder.addAction(R.drawable.ic_computer, getString(R.string.notif_action_connect), servicePendingIntent(ACTION_WAKE, 6))
+        } else if (allMuted()) {
             builder.addAction(R.drawable.ic_volume_up, getString(R.string.notif_action_unmute_all), servicePendingIntent(ACTION_UNMUTE_ALL, 5))
         } else {
             builder.addAction(R.drawable.ic_volume_off, getString(R.string.notif_action_mute_all), servicePendingIntent(ACTION_MUTE_ALL, 4))
@@ -535,6 +573,7 @@ class BridgeService : Service() {
         private const val CHANNEL_ID = "status"
         private const val NOTIFICATION_ID = 1
         private const val NOT_FOREGROUND = -1
+        private const val CONNECT_HOLD_MS = 20_000L
 
         /** Sent by the visible activity: a while-in-use context, so the microphone type may be added. */
         const val ACTION_FOREGROUND = "app.audiobridge.action.FOREGROUND"

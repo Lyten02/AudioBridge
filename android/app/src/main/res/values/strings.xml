@@ -9,6 +9,8 @@
     <string name="notif_connected_one_path">Подключено: %1$s · %2$s</string>
     <string name="notif_connecting">Подключение…</string>
     <string name="notif_offline">Нет связи</string>
+    <string name="notif_dormant">Компьютеры не в сети. Поиск приостановлен</string>
+    <string name="notif_action_connect">Подключиться</string>
     <string name="notif_mic_live">Микрофон передаётся на ПК</string>
     <string name="notif_mic_ready">Микрофон включён</string>
     <string name="notif_action_mic_on">Включить микрофон</string>
@@ -40,6 +42,7 @@
     <string name="overview_audio_playing">Звук с ПК играет в наушниках</string>
     <string name="overview_audio_idle">Звук появится, как только ПК начнёт играть</string>
     <string name="overview_offline_hint">Подключимся автоматически, когда компьютер будет в сети</string>
+    <string name="overview_dormant_hint">Поиск приостановлен, чтобы беречь батарею. Продолжим в сети Wi-Fi или по сигналу компьютера</string>
     <string name="overview_muted">Звук с ПК выключен на телефоне</string>
     <string name="mute">Выключить звук</string>
     <string name="unmute">Включить звук</string>

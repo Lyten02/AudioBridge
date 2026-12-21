@@ -2,6 +2,8 @@
 
 mod hub;
 mod net;
+mod path;
+mod retry;
 mod server;
 
 use std::net::IpAddr;
@@ -11,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use iroh::endpoint::{Connection, RecvStream};
 use iroh::TransportAddr;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Notify};
 
 use crate::audio::tx::TxStats;
 use crate::audio::RxSlot;
@@ -119,6 +121,8 @@ pub struct PeerStatus {
     pub status: Status,
     /// Muted on the phone ([`Hub::set_muted`]): stays connected, left out of the mix.
     pub muted: bool,
+    /// Unreachable and out of attempts: waits for [`Hub::wake`] or [`Hub::network_changed`].
+    pub resting: bool,
 }
 
 /// Phone-side status: one entry per paired PC (in `set_peers` order) plus aggregates.
@@ -134,6 +138,12 @@ pub struct HubStatus {
 }
 
 impl HubStatus {
+    /// No PC is reachable and none is being dialed: the hub can be shut down to let the radio
+    /// sleep until something suggests that a PC is back.
+    pub fn dormant(&self) -> bool {
+        !self.peers.is_empty() && self.peers.iter().all(|p| p.resting)
+    }
+
     fn recompute(&mut self) {
         self.mic_wanted = self.peers.iter().any(|p| {
             p.status.state == ConnState::Connected && p.status.mic_enabled && p.status.mic_demanded
@@ -247,17 +257,19 @@ fn is_lan(ip: IpAddr) -> bool {
 fn classify(addr: &TransportAddr) -> PathKind {
     match addr {
         TransportAddr::Relay(_) => PathKind::Relay,
-        TransportAddr::Ip(sa) => {
-            let ip = sa.ip().to_canonical();
-            if is_tailscale(ip) {
-                PathKind::Tailscale
-            } else if is_lan(ip) {
-                PathKind::Lan
-            } else {
-                PathKind::Direct
-            }
-        }
+        TransportAddr::Ip(sa) => ip_kind(sa.ip()),
         _ => PathKind::Direct,
+    }
+}
+
+fn ip_kind(ip: IpAddr) -> PathKind {
+    let ip = ip.to_canonical();
+    if is_tailscale(ip) {
+        PathKind::Tailscale
+    } else if is_lan(ip) {
+        PathKind::Lan
+    } else {
+        PathKind::Direct
     }
 }
 
@@ -306,7 +318,9 @@ struct Media<'a> {
     in_stream: StreamId,
     in_dir: Dir,
     /// Notified when the incoming stream becomes active.
-    activity: Option<&'a tokio::sync::Notify>,
+    activity: Option<&'a Notify>,
+    /// The same for the stats loop.
+    rx_started: Notify,
 }
 
 /// Receives datagrams and queues them for the playout until the connection ends.
@@ -329,6 +343,7 @@ async fn recv_media(conn: &Connection, media: &Media<'_>, status: &StatusCell) {
         let became_active = media.rx.feeder.lock().on_packet(hdr, payload, Instant::now());
         if became_active {
             status.update(|s| media.in_dir.get(s).active = true);
+            media.rx_started.notify_one();
             if let Some(n) = media.activity {
                 n.notify_one();
             }
@@ -337,17 +352,52 @@ async fn recv_media(conn: &Connection, media: &Media<'_>, status: &StatusCell) {
 }
 
 const STATS_PERIOD: Duration = Duration::from_millis(500);
+/// Statistics period of a connection without media: nothing changes, let the CPU sleep.
+const IDLE_STATS_PERIOD: Duration = Duration::from_secs(5);
+/// A new connection keeps the fast period this long (the path is still settling).
+const SETTLE_TIME: Duration = Duration::from_secs(10);
+/// A connection that was streaming and receives nothing for this long is dead.
+const MEDIA_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// Refreshes path/RTT and stream statistics at 2 Hz while connected.
+/// Detects a dead link while media streams, sooner than the QUIC idle timeout. A live peer always
+/// answers media: with its own packets, or with acknowledgements.
+struct LinkWatch {
+    received: u64,
+    seen: Instant,
+    /// Media streamed at some point since the last received packet.
+    streaming: bool,
+}
+
+impl LinkWatch {
+    fn new(received: u64, now: Instant) -> Self {
+        Self { received, seen: now, streaming: false }
+    }
+
+    /// Takes the connection's total of received UDP datagrams; `true` if the link is dead.
+    fn is_dead(&mut self, received: u64, streaming: bool, now: Instant) -> bool {
+        if received != self.received {
+            *self = Self { received, seen: now, streaming };
+            return false;
+        }
+        if streaming && !self.streaming {
+            // An idle link may have been quiet for a while already.
+            self.seen = now;
+            self.streaming = true;
+        }
+        self.streaming && now.duration_since(self.seen) >= MEDIA_TIMEOUT
+    }
+}
+
+/// Refreshes path/RTT and stream statistics: at 2 Hz while media streams (either direction) or
+/// the connection is new, otherwise every 5 s. Returns when the link died while streaming.
 async fn stats_loop(conn: &Connection, media: &Media<'_>, status: &StatusCell) {
-    let mut tick = tokio::time::interval(STATS_PERIOD);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut last = Instant::now();
+    let started = Instant::now();
+    let mut link = LinkWatch::new(conn.stats().udp_rx.datagrams, started);
+    let mut last = started;
     let mut rx_bytes = media.rx.shared.bytes.load(Ordering::Relaxed);
     let mut tx_bytes = media.tx.bytes.load(Ordering::Relaxed);
     let mut last_concealed = media.rx.shared.concealed.load(Ordering::Relaxed);
     loop {
-        tick.tick().await;
         let now = Instant::now();
         let dt = now.duration_since(last).as_secs_f32().max(1e-3);
         last = now;
@@ -403,6 +453,26 @@ async fn stats_loop(conn: &Connection, media: &Media<'_>, status: &StatusCell) {
                 t.kbps = round1(tx_kbps);
             }
         });
+
+        let streaming = rx_active || tx_active;
+        if link.is_dead(conn.stats().udp_rx.datagrams, streaming, now) {
+            tracing::info!("nothing received for {MEDIA_TIMEOUT:?} while streaming; dropping the connection");
+            return;
+        }
+        if streaming || link.streaming || now.duration_since(started) < SETTLE_TIME {
+            tokio::time::sleep(STATS_PERIOD).await;
+        } else {
+            tokio::select! {
+                _ = tokio::time::sleep(IDLE_STATS_PERIOD) => {}
+                _ = async {
+                    tokio::select! {
+                        _ = media.tx.started.notified() => {}
+                        _ = media.rx_started.notified() => {}
+                    }
+                    tokio::time::sleep(STATS_PERIOD).await;
+                } => {}
+            }
+        }
     }
 }
 
@@ -467,6 +537,21 @@ mod tests {
         assert_eq!(classify(&ip("8.8.8.8:1")), PathKind::Direct);
         let relay = TransportAddr::Relay("https://relay.example.com./".parse().unwrap());
         assert_eq!(classify(&relay), PathKind::Relay);
+    }
+
+    #[test]
+    fn dead_link_is_noticed_only_while_streaming() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut link = LinkWatch::new(5, t0);
+        assert!(!link.is_dead(5, false, at(14)), "idle links are left to the QUIC timeout");
+        assert!(!link.is_dead(5, true, at(20)), "the quiet time before the stream does not count");
+        assert!(!link.is_dead(5, true, at(27)));
+        assert!(!link.is_dead(6, true, at(27)), "alive again");
+        assert!(!link.is_dead(6, false, at(34)), "our stream stopped, but nothing answered it");
+        assert!(link.is_dead(6, false, at(35)));
+        assert!(!link.is_dead(7, false, at(36)));
+        assert!(!link.is_dead(7, false, at(60)));
     }
 
     #[test]

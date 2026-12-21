@@ -7,8 +7,8 @@ internal object WatchdogPolicy {
         else -> 15 * 60_000L
     }
 
-    fun shouldWake(shouldRun: Boolean, running: Boolean, connected: Boolean) =
-        shouldRun && (!running || !connected)
+    /** Only restores a killed process: a running service that finds no PC rests on purpose to save battery. */
+    fun shouldRestart(shouldRun: Boolean, running: Boolean) = shouldRun && !running
 
     fun shouldPromoteMic(
         shouldRun: Boolean,
