@@ -67,12 +67,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Clippy
-        run: . "$HOME/opt/pipewire-sdk/env.sh" && cargo clippy -p audiobridge-desktop --all-targets -- -D warnings
+        run: if [ -f "$HOME/opt/pipewire-sdk/env.sh" ]; then . "$HOME/opt/pipewire-sdk/env.sh"; fi && cargo clippy -p audiobridge-desktop --all-targets -- -D warnings
       - name: Tests
-        run: . "$HOME/opt/pipewire-sdk/env.sh" && cargo test -p audiobridge-desktop
+        run: if [ -f "$HOME/opt/pipewire-sdk/env.sh" ]; then . "$HOME/opt/pipewire-sdk/env.sh"; fi && cargo test -p audiobridge-desktop
       - name: Build + package (tar.gz, pacman)
         run: |
-          . "$HOME/opt/pipewire-sdk/env.sh"
+          if [ -f "$HOME/opt/pipewire-sdk/env.sh" ]; then . "$HOME/opt/pipewire-sdk/env.sh"; fi
           cargo build -p audiobridge-desktop --release
           scripts/package-linux.sh
       - uses: actions/upload-artifact@v4
