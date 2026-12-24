@@ -89,6 +89,7 @@ class MainActivity : ComponentActivity() {
 
                 val micPermission = remember(version) { hasPermission(Manifest.permission.RECORD_AUDIO) }
                 val setupItems = remember(version, autostartDone) { setupItems(autostartDone) }
+                val statusChannelHidden = remember(version) { BridgeService.isStatusChannelHidden(this@MainActivity) }
 
                 MainScreen(
                     pcs = pcs,
@@ -113,6 +114,8 @@ class MainActivity : ComponentActivity() {
                     onHeadsetChange = prefs::setHeadset,
                     serviceEnabled = serviceEnabled,
                     onServiceToggle = ::setServiceEnabled,
+                    statusChannelHidden = statusChannelHidden,
+                    onOpenStatusChannel = ::openStatusChannelSettings,
                 )
             }
         }
@@ -306,6 +309,11 @@ class MainActivity : ComponentActivity() {
 
     private fun openAppDetails() {
         tryStart(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
+    }
+
+    private fun openStatusChannelSettings() {
+        val intent = BridgeService.statusChannelSettingsIntent(this)
+        if (!tryStart(intent)) openNotificationSettings()
     }
 
     private fun openNotificationSettings() {

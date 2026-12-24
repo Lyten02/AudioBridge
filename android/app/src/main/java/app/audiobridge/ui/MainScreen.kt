@@ -132,6 +132,8 @@ fun MainScreen(
     onHeadsetChange: (HeadsetSettings) -> Unit,
     serviceEnabled: Boolean,
     onServiceToggle: (Boolean) -> Unit,
+    statusChannelHidden: Boolean,
+    onOpenStatusChannel: () -> Unit,
 ) {
     var removeId by rememberSaveable { mutableStateOf<String?>(null) }
     val rows = pcs.map { PcRow(it, status.peer(it.id)) }
@@ -190,6 +192,10 @@ fun MainScreen(
                     }
                 }
                 AddPcButton(onAddPc)
+                NotificationChannelCard(
+                    hidden = statusChannelHidden,
+                    onOpenChannel = onOpenStatusChannel,
+                )
                 AnimatedVisibility(visible = setupItems.isNotEmpty()) {
                     SetupCard(setupItems)
                 }
@@ -781,6 +787,43 @@ private fun MicCard(rows: List<PcRow>, status: BridgeStatus, mic: MicUiState, on
             }
             Spacer(Modifier.width(12.dp))
             Switch(checked = checked, onCheckedChange = null)
+        }
+    }
+}
+
+@Composable
+private fun NotificationChannelCard(hidden: Boolean, onOpenChannel: () -> Unit) {
+    Card(
+        shape = RoundedCornerShape(28.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(20.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.notif_channel_card_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    stringResource(if (hidden) R.string.notif_channel_hidden else R.string.notif_channel_visible),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (hidden) StatusColors.live else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                stringResource(R.string.notif_channel_card_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            FilledTonalButton(onClick = onOpenChannel) {
+                Text(stringResource(if (hidden) R.string.notif_channel_action_manage else R.string.notif_channel_action_hide))
+            }
         }
     }
 }

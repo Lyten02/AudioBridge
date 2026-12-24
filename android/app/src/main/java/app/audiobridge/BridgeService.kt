@@ -449,15 +449,7 @@ class BridgeService : Service() {
     // region notification
 
     private fun createChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            getString(R.string.channel_status),
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = getString(R.string.channel_status_desc)
-            setShowBadge(false)
-        }
-        notifications.createNotificationChannel(channel)
+        ensureStatusChannel(this)
     }
 
     private fun notificationKey(status: BridgeStatus, micReady: Boolean): String =
@@ -511,7 +503,8 @@ class BridgeService : Service() {
             .setSilent(true)
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
 
         // The switch is on and the phone may record: offer "mic off"; otherwise "mic on".
@@ -570,8 +563,46 @@ class BridgeService : Service() {
             private set
         private var lastPromotion: Long? = null
         private const val TAG = "AudioBridge"
-        private const val CHANNEL_ID = "status"
+        const val CHANNEL_ID = "status_quiet"
+        private const val LEGACY_CHANNEL_ID = "status"
         private const val NOTIFICATION_ID = 1
+
+        /**
+         * Dedicated minimum-importance channel for the foreground service.
+         * Deletes the legacy IMPORTANCE_LOW channel so upgrades start minimized and without duplicate channels.
+         */
+        fun ensureStatusChannel(context: Context) {
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            nm.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+            if (nm.getNotificationChannel(CHANNEL_ID) != null) return
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                context.getString(R.string.channel_status),
+                NotificationManager.IMPORTANCE_MIN,
+            ).apply {
+                description = context.getString(R.string.channel_status_desc)
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+                lockscreenVisibility = NotificationCompat.VISIBILITY_SECRET
+            }
+            nm.createNotificationChannel(channel)
+        }
+
+        fun isStatusChannelHidden(context: Context): Boolean {
+            ensureStatusChannel(context)
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return false
+            if (!nm.areNotificationsEnabled()) return true
+            val ch = nm.getNotificationChannel(CHANNEL_ID) ?: return false
+            return ch.importance == NotificationManager.IMPORTANCE_NONE
+        }
+
+        fun statusChannelSettingsIntent(context: Context): Intent {
+            ensureStatusChannel(context)
+            return Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, CHANNEL_ID)
+        }
         private const val NOT_FOREGROUND = -1
         private const val CONNECT_HOLD_MS = 20_000L
 

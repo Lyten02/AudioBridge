@@ -4,7 +4,13 @@
 
     <!-- Notification -->
     <string name="channel_status">Статус соединения</string>
-    <string name="channel_status_desc">Постоянное уведомление, пока AudioBridge работает в фоне</string>
+    <string name="channel_status_desc">Постоянное уведомление фоновой службы AudioBridge. Можно отключить, служба продолжит работу</string>
+    <string name="notif_channel_card_title">Постоянное уведомление</string>
+    <string name="notif_channel_visible">Показано</string>
+    <string name="notif_channel_hidden">Скрыто</string>
+    <string name="notif_channel_card_body">Выключите канал «Статус соединения» в системных настройках — AudioBridge продолжит работать в фоне. Системный индикатор микрофона останется.</string>
+    <string name="notif_channel_action_hide">Скрыть уведомление (канал)</string>
+    <string name="notif_channel_action_manage">Настроить канал</string>
     <string name="notif_connected">Подключено: %1$s</string>
     <string name="notif_connected_one_path">Подключено: %1$s · %2$s</string>
     <string name="notif_connecting">Подключение…</string>
