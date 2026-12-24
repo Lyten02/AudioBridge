@@ -96,6 +96,8 @@ data class PeerStatus(
 /** UI model of the native statusJson v2 (see the shared contract for the schema). */
 data class BridgeStatus(
     val running: Boolean = false,
+    /** No PC is reachable; the search is suspended until [NativeBridge.wake]. */
+    val dormant: Boolean = false,
     val micEnabled: Boolean = false,
     val micCapturing: Boolean = false,
     val micWanted: Boolean = false,
@@ -123,6 +125,7 @@ data class BridgeStatus(
             val peersJson = o.getJSONArray("peers")
             return BridgeStatus(
                 running = running,
+                dormant = o.getBoolean("dormant"),
                 micEnabled = o.getBoolean("micEnabled"),
                 micCapturing = o.getBoolean("micCapturing"),
                 micWanted = o.getBoolean("micWanted"),

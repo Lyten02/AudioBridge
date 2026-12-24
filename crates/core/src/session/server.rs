@@ -442,6 +442,7 @@ impl Inner {
             in_stream: StreamId::Mic,
             in_dir: Dir::Mic,
             activity: None,
+            rx_started: Default::default(),
         };
         tokio::select! {
             _ = cancel.cancelled() => {}

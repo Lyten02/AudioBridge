@@ -13,13 +13,14 @@ Full description (data-flow diagram, protocol v3 control, playout, desktop super
 - **Control:** protocol v3 `ControlMsg` frames; core never applies remote requests, the apps do and report back through setters. `PROTOCOL_VERSION` changes only together with both apps.
 - **Status:** `tokio::sync::watch` + `send_if_modified` (notify on change); don't add polling.
 - **Desktop:** `service.rs` owns the service lifetime; the Linux engine is one PipeWire main loop driven only by events. Local mute = `linux/audio/local_policy.rs` + `local_streams.rs` (pure, tested) + `local_out.rs` (shell): our own metadata echoes are never taken for the user's choice, and `audiobridge_out` is destroyed only after the restored default and the app links left it.
+- **Battery & network:** QUIC keep-alive 5 s / idle timeout 15 s, idle stats every 5 s, `PreferLan` path selector (`iroh` pinned to `1.3.0`), Android dormancy (`session/retry.rs`, `Hub::wake`, `LinkTracker.kt`, `WatchdogReceiver.kt`).
 
 ## Key Directories
 - `crates/core/src/`
   - `proto.rs`: wire constants, header, control messages.
   - `pairing.rs`: QR payload.
   - `audio/`: `tx`, `rx` (packet queue), `playout` (jitter buffer + decode-on-demand), `mixer`, `codec`, `sim` (test traces).
-  - `session/`: `server.rs`, `hub.rs`, `net.rs` (endpoints, persisted keys, address ranking).
+  - `session/`: `server.rs`, `hub.rs`, `retry.rs` (redial schedule), `path.rs` (path choice), `net.rs` (endpoints, persisted keys, address ranking).
 - `crates/desktop/src/`: PC tray app. Top-level platform modules are Windows; `linux/` holds their Linux counterparts; `endpoints.rs`, `service.rs`, `shared.rs`, `settings.rs`, `ui.rs` and `icon.rs` are shared.
   - `audio/`: WASAPI loopback/render, devices, demand, `policy.rs` (IPolicyConfig default-device restore).
   - `ui.rs` (eframe), `tray.rs`, `selfinstall.rs`, `autostart.rs`, `instance.rs`, `cable_install.rs`.
@@ -32,7 +33,7 @@ Full description (data-flow diagram, protocol v3 control, playout, desktop super
 - `android/app/src/main/java/app/audiobridge/`
   - `NativeBridge.kt` / `StatusListener.kt`: the JNI surface.
   - `BridgeService.kt`: the foreground service. `HeadsetControl.kt`: the media session for headphone buttons; `MediaKeys.kt`: its pure logic (key mapping, target choice), JVM-tested.
-  - `BootReceiver.kt`, `AppState.kt` (prefs incl. headset settings, StatusHub), `BridgeStatus.kt` (statusJson parser, `PairedPc`), `ui/` (`HeadsetCard.kt`: headphone-button settings).
+  - `BootReceiver.kt`, `WatchdogReceiver.kt` / `WatchdogPolicy.kt`, `LinkTracker.kt`, `MicPromoteActivity.kt`, `AppState.kt` (prefs incl. headset settings, StatusHub), `BridgeStatus.kt` (statusJson parser, `PairedPc`), `ui/` (`HeadsetCard.kt`: headphone-button settings).
 - `docs/ARCHITECTURE.md`: the full architecture/data-flow reference and the manual hardware checks.
 - `scripts/install-desktop.ps1`: build plus self-install of the desktop app.
 - `scripts/package-linux.sh` + `packaging/linux/`: Linux release packaging (per-user `.tar.gz` with `install.sh`, pacman `.pkg.tar.zst`, launcher entry, icon).

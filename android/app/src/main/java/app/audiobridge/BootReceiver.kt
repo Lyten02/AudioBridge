@@ -20,6 +20,7 @@ class BootReceiver : BroadcastReceiver() {
             BridgeService.start(context, fromForeground = false)
         } catch (e: RuntimeException) {
             // ForegroundServiceStartNotAllowedException (Android 12+) if the OS refuses this start.
+            WatchdogReceiver.schedule(context, true)
             Log.w("AudioBridge", "could not start bridge service on ${intent.action}", e)
         }
     }

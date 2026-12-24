@@ -2,6 +2,7 @@
 //! mixed (per-PC jitter buffer and drift compensation); the mic fans out to every PC that
 //! demands it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,8 +16,8 @@ use tracing::Instrument;
 use tokio::task::JoinHandle;
 
 use super::{
-    clear_connection_status, net, recv_media, spawn_control_reader, stats_loop, ConnState, Dir, HubConfig,
-    HubStatus, Media, NetOptions, PeerStatus, Status, StatusCell,
+    clear_connection_status, net, recv_media, retry::RetrySchedule, spawn_control_reader, stats_loop, ConnState,
+    Dir, HubConfig, HubStatus, Media, NetOptions, PeerStatus, Status, StatusCell,
 };
 use crate::audio::tx::TxStats;
 use crate::audio::{CaptureHandle, IncomingStream, OutgoingStream, PlayoutHandle, RxSlot};
@@ -36,10 +37,8 @@ const MIC_BITRATE: i32 = 64_000;
 const MIC_COMPLEXITY: i32 = 5;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-const BACKOFF_MIN: Duration = Duration::from_secs(1);
-/// Offline PCs (e.g. a laptop that is switched off) are retried at most this often;
-/// `network_changed()` still retries immediately.
-const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// While another PC is connected the radio is in use anyway: resting PCs are still tried this often.
+const REST_POLL: Duration = Duration::from_secs(300);
 /// A session shorter than this does not reset the backoff (avoids tight reconnect loops).
 const STABLE_SESSION: Duration = Duration::from_secs(5);
 /// Keep-awake interval while a PC's audio is arriving and we are not sending it our mic.
@@ -56,6 +55,10 @@ struct Shared {
     requests: mpsc::UnboundedSender<PhoneRequest>,
     /// Incremented by `network_changed()`; every peer task watches it.
     net_changed: watch::Sender<u64>,
+    /// Incremented by `wake()`; every peer task watches it.
+    woken: watch::Sender<u64>,
+    /// The phone is on a metered (cellular) network: unreachable PCs are given up sooner.
+    metered: AtomicBool,
     pc_audio: IncomingStream,
     mic: OutgoingStream,
     slot_busy: Mutex<[bool; SLOTS]>,
@@ -96,8 +99,10 @@ struct PeerEntry {
 }
 
 /// Phone side: ONE iroh endpoint shared by all peers; one connection task per paired PC.
-/// Each peer dials its PC and reconnects forever with backoff (1 s → 30 s), immediately on
-/// [`Hub::network_changed`].
+/// Each peer dials its PC with a growing backoff and rests once its attempts are used up (see
+/// `RetrySchedule`); [`Hub::wake`] and [`Hub::network_changed`] start over. When every peer rests
+/// ([`HubStatus::dormant`]) the app should shut the hub down: an open endpoint keeps talking to
+/// its relay.
 pub struct Hub {
     shared: Arc<Shared>,
     peers: Mutex<Vec<PeerEntry>>,
@@ -125,6 +130,8 @@ impl Hub {
             phone: watch::channel(phone).0,
             requests: requests_tx,
             net_changed: watch::channel(0).0,
+            woken: watch::channel(0).0,
+            metered: AtomicBool::new(false),
             pc_audio: IncomingStream::new_mixed(StreamId::PcAudio, SLOTS)?,
             mic: OutgoingStream::new(StreamId::Mic, MIC_BITRATE, MIC_COMPLEXITY)?,
             slot_busy: Mutex::new([false; SLOTS]),
@@ -225,6 +232,7 @@ impl Hub {
                             ..Status::new()
                         },
                         muted: false,
+                        resting: false,
                     },
                 })
                 .collect();
@@ -320,9 +328,34 @@ impl Hub {
         self.requests.lock().take()
     }
 
+    /// Whether the phone's network is metered. Takes effect at the next failed attempt.
+    pub fn set_metered(&self, metered: bool) {
+        self.shared.metered.store(metered, Ordering::Relaxed);
+    }
+
+    /// Something suggests that a PC may be reachable now: PCs waiting for their next attempt are
+    /// dialed at once with a fresh budget. Connected PCs and running attempts are not disturbed.
+    pub fn wake(&self) {
+        self.shared.woken.send_modify(|v| *v = v.wrapping_add(1));
+        self.clear_resting();
+    }
+
+    /// Peers check for pending signals under the status lock before they rest, so clearing after
+    /// the signal was sent leaves no stale flag behind.
+    fn clear_resting(&self) {
+        self.shared.status.send_if_modified(|h| {
+            let resting = h.peers.iter().any(|p| p.resting);
+            for p in &mut h.peers {
+                p.resting = false;
+            }
+            resting
+        });
+    }
+
     /// Call on connectivity changes: every PC retries immediately and iroh re-probes paths.
     pub fn network_changed(&self) {
         self.shared.net_changed.send_modify(|v| *v = v.wrapping_add(1));
+        self.clear_resting();
         let ep = self.shared.endpoint.clone();
         self.shared.runtime.spawn(async move { ep.network_change().await });
     }
@@ -406,12 +439,41 @@ impl Peer {
         self.hub.slot_busy.lock()[self.slot] = false;
     }
 
+    /// Updates this PC's entry in the hub status; `f` returns whether it changed anything.
+    fn update_entry(&self, f: impl FnOnce(&mut PeerStatus) -> bool) {
+        let StatusCell::Peer { hub, id } = &self.status else { return };
+        hub.send_if_modified(|h| h.peers.iter_mut().find(|p| *p.id == **id).is_some_and(f));
+    }
+
+    /// Waits until this PC should be dialed again after its attempts were used up.
+    async fn rest(&self, net: &mut watch::Receiver<u64>, woken: &mut watch::Receiver<u64>) -> Rested {
+        tracing::info!("PC unreachable; waiting for a wake or a network change");
+        self.update_entry(|p| {
+            // A signal that arrived meanwhile is handled below instead.
+            let rest = !net.has_changed().unwrap_or(false) && !woken.has_changed().unwrap_or(false);
+            std::mem::replace(&mut p.resting, rest) != rest
+        });
+        loop {
+            tokio::select! {
+                _ = net.changed() => return Rested::Woken,
+                _ = woken.changed() => return Rested::Woken,
+                _ = tokio::time::sleep(REST_POLL) => {
+                    let status = self.hub.status.borrow();
+                    if status.peers.iter().any(|p| p.status.state == ConnState::Connected) {
+                        return Rested::Poll;
+                    }
+                }
+            }
+        }
+    }
+
     async fn reconnect_loop(&self) {
         let mut net = self.hub.net_changed.subscribe();
-        net.borrow_and_update();
-        let mut backoff = BACKOFF_MIN;
+        let mut woken = self.hub.woken.subscribe();
+        let mut retry = RetrySchedule::new(Instant::now());
         let mut first = true;
         loop {
+            net.borrow_and_update();
             self.status.update(|s| {
                 s.state = if first {
                     ConnState::Connecting
@@ -425,12 +487,11 @@ impl Peer {
                 _ = net.changed() => None,
                 r = self.connect_once() => Some(r),
             };
-            let mut retry_now = false;
             match attempt {
                 None => {
                     tracing::info!("network changed during connect; retrying");
-                    backoff = BACKOFF_MIN;
-                    retry_now = true;
+                    retry.reset(Instant::now());
+                    continue;
                 }
                 Some(Ok(session)) => {
                     let started = Instant::now();
@@ -443,8 +504,8 @@ impl Peer {
                     tracing::info!("connection ended: {reason}");
                     self.status.update(|s| s.last_error = Some(reason));
                     if started.elapsed() >= STABLE_SESSION {
-                        backoff = BACKOFF_MIN;
-                        retry_now = true;
+                        retry.reset(Instant::now());
+                        continue;
                     }
                 }
                 Some(Err(err)) => {
@@ -452,12 +513,25 @@ impl Peer {
                     self.status.update(|s| s.last_error = Some(format!("{err:#}")));
                 }
             }
-            if !retry_now {
-                tokio::select! {
+            if woken.has_changed().unwrap_or(false) {
+                // Woken during the attempt: it may have started before the PC was up.
+                woken.borrow_and_update();
+                retry.reset(Instant::now());
+            }
+            let signal = match retry.failed(self.hub.metered.load(Ordering::Relaxed), Instant::now()) {
+                Some(delay) => tokio::select! {
                     _ = self.cancel.cancelled() => return,
-                    _ = net.changed() => backoff = BACKOFF_MIN,
-                    _ = tokio::time::sleep(backoff) => backoff = (backoff * 2).min(BACKOFF_MAX),
-                }
+                    _ = net.changed() => true,
+                    _ = woken.changed() => true,
+                    _ = tokio::time::sleep(delay) => false,
+                },
+                None => tokio::select! {
+                    _ = self.cancel.cancelled() => return,
+                    woken = self.rest(&mut net, &mut woken) => woken == Rested::Woken,
+                },
+            };
+            if signal {
+                retry.reset(Instant::now());
             }
         }
     }
@@ -531,6 +605,7 @@ impl Peer {
             s.peer_name = Some(pc_name);
             s.last_error = None;
         });
+        self.update_entry(|p| std::mem::take(&mut p.resting));
         self.refresh_toggles();
         let media = Media {
             tx: &self.mic_stats,
@@ -539,6 +614,7 @@ impl Peer {
             in_stream: StreamId::PcAudio,
             in_dir: Dir::PcAudio,
             activity: Some(&self.audio_started),
+            rx_started: Default::default(),
         };
         let reason = tokio::select! {
             _ = self.cancel.cancelled() => "removed".to_owned(),
@@ -548,7 +624,7 @@ impl Peer {
                 Err(err) => format!("control stream: {err:#}"),
             },
             _ = recv_media(conn, &media, &self.status) => "datagram stream ended".to_owned(),
-            _ = stats_loop(conn, &media, &self.status) => "stats ended".to_owned(),
+            _ = stats_loop(conn, &media, &self.status) => "link died while streaming".to_owned(),
             _ = self.pace_loop(conn) => "pacing ended".to_owned(),
         };
         *self.to_pc.lock() = None;
@@ -655,6 +731,15 @@ impl Peer {
     }
 }
 
+/// Why a resting PC is dialed again.
+#[derive(PartialEq)]
+enum Rested {
+    /// A wake or a network change: start over with a fresh budget.
+    Woken,
+    /// Another PC is connected: one attempt, then rest again.
+    Poll,
+}
+
 /// A handshaken connection to a PC.
 struct Session {
     conn: Connection,
@@ -667,8 +752,6 @@ struct Session {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use super::*;
     use crate::session::{Server, ServerConfig};
 
@@ -692,6 +775,55 @@ mod tests {
                 cap.push(&buf);
             }
         })
+    }
+
+    async fn wait_for(status: &mut watch::Receiver<HubStatus>, cond: impl FnMut(&HubStatus) -> bool) {
+        tokio::time::timeout(Duration::from_secs(20), status.wait_for(cond)).await.unwrap().unwrap();
+    }
+
+    /// The PC is off: on a metered network the hub gives up quickly, stays quiet, and connects
+    /// after a wake once the PC is back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn rests_while_the_pc_is_off_and_connects_after_a_wake() {
+        let (sdir, hdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let start = |port| {
+            let cfg = ServerConfig { data_dir: sdir.path().to_path_buf(), pc_name: "PC".into() };
+            Server::start_with_options(cfg, NetOptions { port: Some(port), ..NetOptions::local_only() })
+        };
+        let server = start(0).await.unwrap();
+        let pairing = server.pairing().borrow().clone().unwrap();
+        let port: u16 = std::fs::read_to_string(sdir.path().join("server.port")).unwrap().trim().parse().unwrap();
+        let hub = Hub::start_with_options(
+            HubConfig { data_dir: hdir.path().to_path_buf(), device_name: "Phone".into() },
+            NetOptions::local_only(),
+        )
+        .await
+        .unwrap();
+        hub.set_metered(true);
+        hub.set_peers(vec![pairing]);
+        let mut hs = hub.status();
+        wait_for(&mut hs, |h| h.peers[0].status.state == ConnState::Connected).await;
+        assert!(!hs.borrow().dormant());
+
+        server.shutdown().await;
+        // Dialing a closed port only fails by timeout, so this takes the whole metered window.
+        tokio::time::timeout(Duration::from_secs(60), hs.wait_for(HubStatus::dormant)).await.unwrap().unwrap();
+        assert_eq!(hs.borrow().peers[0].status.state, ConnState::Reconnecting);
+
+        let server = start(port).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(hs.borrow().dormant(), "no polling while dormant");
+
+        hub.wake();
+        assert!(!hub.status().borrow().dormant());
+        wait_for(&mut hs, |h| h.peers[0].status.state == ConnState::Connected).await;
+
+        // A wake does not disturb a connected PC.
+        hub.wake();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(hs.borrow().peers[0].status.state, ConnState::Connected);
+        hub.shutdown().await;
+        server.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -33,7 +33,12 @@ pub enum Cmd {
     ControlPc { peer_id: String, req: PcRequest },
     /// Peer ids whose audio is muted on the phone (the full set; empty = none).
     SetMuted(Vec<String>),
+    /// The default network's addresses, type or availability changed.
     NetworkChanged,
+    /// The default network is metered (cellular): give up unreachable PCs sooner.
+    SetMetered(bool),
+    /// A PC may be reachable now (wake request, Wi-Fi joined, the user opened the app).
+    Wake,
 }
 
 pub struct Engine {
@@ -88,6 +93,8 @@ pub fn init(vm: JavaVM, files_dir: &str, device_name: &str) -> Result<(), String
         peers: Vec::new(),
         muted: Vec::new(),
         hub: None,
+        dormant: false,
+        metered: false,
         status_rx: None,
         status_closed: false,
         retry_at: None,
@@ -139,6 +146,10 @@ struct Manager {
     /// Muted peer ids, re-applied whenever a hub starts.
     muted: Vec<String>,
     hub: Option<Hub>,
+    /// No PC was reachable: the hub is shut down (no endpoint, no relay connection, no timers) until
+    /// [`Cmd::Wake`] or a changed PC list.
+    dormant: bool,
+    metered: bool,
     status_rx: Option<watch::Receiver<HubStatus>>,
     status_closed: bool,
     /// Next `Hub::start` attempt after a failure.
@@ -158,6 +169,11 @@ struct Manager {
 impl Manager {
     async fn run(mut self) {
         loop {
+            if self.status_rx.as_ref().is_some_and(|rx| rx.borrow().dormant()) {
+                log::info!("no PC reachable; dormant until a wake");
+                self.stop_hub().await;
+                self.dormant = true;
+            }
             self.refresh();
             tokio::select! {
                 cmd = self.cmds.recv() => match cmd {
@@ -189,6 +205,7 @@ impl Manager {
                 let names: Vec<&str> = infos.iter().map(PairingInfo::pc_name).collect();
                 log::info!("paired PCs: {names:?}");
                 self.peers = infos.into_iter().map(|info| Peer { id: info.peer_id(), info }).collect();
+                self.dormant = false;
                 if self.peers.is_empty() {
                     self.stop_hub().await;
                 } else if let Some(hub) = &self.hub {
@@ -224,9 +241,26 @@ impl Manager {
             Cmd::NetworkChanged => {
                 if let Some(hub) = &self.hub {
                     hub.network_changed();
-                } else if !self.peers.is_empty() {
+                } else if !self.peers.is_empty() && !self.dormant {
                     self.backoff.reset();
                     self.retry_at = Some(Instant::now());
+                }
+            }
+            Cmd::SetMetered(metered) => {
+                log::info!("network metered: {metered}");
+                self.metered = metered;
+                if let Some(hub) = &self.hub {
+                    hub.set_metered(metered);
+                }
+            }
+            Cmd::Wake => {
+                if let Some(hub) = &self.hub {
+                    hub.wake();
+                } else if !self.peers.is_empty() {
+                    log::info!("woken");
+                    self.dormant = false;
+                    self.backoff.reset();
+                    self.try_start().await;
                 }
             }
         }
@@ -256,6 +290,7 @@ impl Manager {
         match Hub::start(cfg).await {
             Ok(hub) => {
                 hub.set_phone_controls(self.phone);
+                hub.set_metered(self.metered);
                 self.requests = hub.take_requests();
                 hub.set_muted(self.muted.clone());
                 hub.set_peers(self.peer_infos());
@@ -284,6 +319,7 @@ impl Manager {
         self.start_error = None;
         self.status_rx = None;
         self.requests = None;
+        self.glitches.clear();
         if let Some(hub) = self.hub.take() {
             hub.shutdown().await;
             log::info!("hub stopped");
@@ -319,6 +355,7 @@ impl Manager {
                 }
                 StatusView::from_hub(&status, configured, capturing)
             }
+            _ if self.dormant => StatusView::dormant(configured, self.phone.mic_allowed()),
             _ if !self.peers.is_empty() => {
                 StatusView::starting(configured, self.phone.mic_allowed(), self.start_error.as_deref())
             }
