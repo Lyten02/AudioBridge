@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
-# Packages the Linux desktop app built by `cargo build -p audiobridge-desktop --release`:
-#   target/dist/AudioBridge-<ver>-linux-x86_64.tar.gz   binary + launcher entry + icon + install.sh (per-user, no root)
+# Packages the Linux service built by `cargo build -p audiobridge-desktop --release` with the window built by
+# `npm run tauri build -- --no-bundle` in ui/:
+#   target/dist/AudioBridge-<ver>-linux-x86_64.tar.gz   service + window + launcher entry + icon + install.sh (per-user, no root)
 #   target/dist/audiobridge-<ver>-1-x86_64.pkg.tar.zst   pacman package for Arch/Omarchy (sudo pacman -U …)
 #   target/dist/SHA256SUMS
-# Needs bsdtar (libarchive) and zstd. Usage: scripts/package-linux.sh [path/to/AudioBridge]
+# Needs bsdtar (libarchive) and zstd. Usage: scripts/package-linux.sh [path/to/AudioBridge [path/to/audiobridge-ui]]
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 target="${CARGO_TARGET_DIR:-$root/target}"
 binary="${1:-$target/release/AudioBridge}"
+# without a shared CARGO_TARGET_DIR the window has a target directory of its own
+ui="${2:-${CARGO_TARGET_DIR:-$root/ui/src-tauri/target}/release/audiobridge-ui}"
 version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$root/Cargo.toml")"
 [ -n "$version" ] || { echo "cannot read the workspace version" >&2; exit 1; }
 [ -x "$binary" ] || { echo "no release binary at $binary" >&2; exit 1; }
+[ -f "$ui" ] || { echo "no window binary at $ui" >&2; exit 1; }
 for tool in bsdtar zstd; do
     command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 1; }
 done
@@ -26,6 +30,7 @@ files="$root/packaging/linux"
 name="AudioBridge-$version-linux-x86_64"
 mkdir -p "$work/$name"
 install -m755 "$binary" "$work/$name/audiobridge"
+install -m755 "$ui" "$work/$name/audiobridge-ui"
 install -m755 "$files/install.sh" "$work/$name/install.sh"
 install -m644 "$files/audiobridge.desktop" "$files/audiobridge.svg" "$root/LICENSE" "$work/$name/"
 tar -C "$work" --owner=0 --group=0 --numeric-owner -czf "$dist/$name.tar.gz" "$name"
@@ -33,6 +38,8 @@ tar -C "$work" --owner=0 --group=0 --numeric-owner -czf "$dist/$name.tar.gz" "$n
 # --- pacman package --------------------------------------------------------------------------
 pkg="$work/pkg"
 install -Dm755 "$binary" "$pkg/usr/bin/audiobridge"
+# the service looks for it beside itself
+install -Dm755 "$ui" "$pkg/usr/bin/audiobridge-ui"
 install -Dm644 "$files/audiobridge.desktop" "$pkg/usr/share/applications/audiobridge.desktop"
 install -Dm644 "$files/audiobridge.svg" "$pkg/usr/share/icons/hicolor/scalable/apps/audiobridge.svg"
 install -Dm644 "$root/LICENSE" "$pkg/usr/share/licenses/audiobridge/LICENSE"
@@ -57,6 +64,8 @@ depend = wireplumber
 depend = libglvnd
 depend = libxkbcommon
 depend = wayland
+depend = gtk3
+depend = webkit2gtk-4.1
 optdepend = libxcursor: X11 sessions
 optdepend = libxrandr: X11 sessions
 optdepend = libxi: X11 sessions

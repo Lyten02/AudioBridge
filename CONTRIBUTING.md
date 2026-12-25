@@ -24,7 +24,7 @@ cargo test -p audiobridge-android
 
 On Linux, `audiobridge-desktop` builds the PipeWire version and needs the PipeWire development files (`pkg-config libpipewire-0.3`) and `clang`; on Windows (or with `cargo xwin … --target x86_64-pc-windows-msvc`) it builds the WASAPI version. Platform code must compile cleanly on both.
 
-For Android changes: `cd android; .\gradlew.bat :app:testDebugUnitTest :app:lintDebug`.
+For Android changes: build the APK once (see the README), then `cd ui/src-tauri/gen/android; .\gradlew.bat :app:testUniversalDebugUnitTest :app:lintUniversalDebug -PskipRust`. For the screen in `ui/`: `npm run check && npm test`.
 
 ## Ground rules
 

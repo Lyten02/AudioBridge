@@ -1,0 +1,40 @@
+/* The volume bar. The fill and the bright copy of the content move by opposite transforms (ui/volume-control.ts). */
+.volume {
+  position: relative;
+  touch-action: pan-y;
+  cursor: pointer;
+}
+.volume-bar {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--control-radius);
+  background: var(--control);
+  contain: content;
+}
+.volume-content {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  min-height: var(--control-height);
+  padding: 0 16px;
+  font-weight: 600;
+}
+.volume-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.volume-number { font-variant-numeric: tabular-nums; }
+.volume-fill {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 0 5px 5px 0;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.volume-fill > .volume-content { height: 100%; }
+.volume-fill, .volume-fill > .volume-content { transition: transform var(--fast) var(--ease); will-change: transform; }
+.volume.dragging :is(.volume-fill, .volume-fill > .volume-content) { transition: none; }
+.volume.muted .volume-fill { background: var(--inactive); color: var(--text); }
+
+/* The icon with the space around it. */
+.volume-mute { position: absolute; inset: 0 auto 0 0; width: 50px; }
+.volume-bar .icon { transition: opacity var(--fast); }
+.volume:has(> .volume-mute[data-pressed]) .icon { opacity: .5; transition: none; }

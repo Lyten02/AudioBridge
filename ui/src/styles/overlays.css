@@ -1,0 +1,78 @@
+/* Sheets, the PC menu and the message at the bottom. */
+.layer { position: fixed; z-index: 1; inset: 0; }
+
+.dim { position: absolute; inset: 0; width: 100%; background: var(--scrim); cursor: default; touch-action: none; will-change: opacity; }
+
+.sheet {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  max-width: 640px;
+  max-height: calc(100% - var(--safe-top) - 8px);
+  margin: 0 auto;
+  border-radius: var(--sheet-radius) var(--sheet-radius) 0 0;
+  background: var(--card);
+  touch-action: none;
+  will-change: transform;
+}
+.sheet-grip { flex: none; padding: 12px 0 16px; }
+.sheet-grip::before { content: ''; display: block; width: 36px; height: 4px; margin: 0 auto; border-radius: 2px; background: var(--inactive); }
+.sheet-body { min-height: 0; overflow: hidden auto; overscroll-behavior: none; scrollbar-width: none; }
+.sheet-content { padding: 0 20px calc(22px + var(--safe-bottom)); }
+.sheet-title { padding-bottom: 6px; font-size: 18px; line-height: 1.2; }
+.sheet-title.centered { padding-bottom: 16px; text-align: center; }
+
+/* A wide window has room for a dialog in the middle. */
+@media (min-width: 640px) {
+  .sheet {
+    inset: 50% auto auto 50%;
+    width: max-content;
+    min-width: 280px;
+    max-width: 360px;
+    max-height: calc(100% - 48px);
+    border-radius: var(--sheet-radius);
+    translate: -50% -50%;
+  }
+  .sheet-grip { display: none; }
+  .sheet-content { padding: 20px; }
+}
+
+.menu-outside { position: absolute; inset: 0; width: 100%; cursor: default; }
+.menu {
+  position: absolute;
+  max-height: calc(100% - 16px);
+  padding: 8px 0;
+  overflow-y: auto;
+  border-radius: var(--control-radius);
+  background: var(--control);
+  animation: appear var(--fast);
+}
+.menu-item { display: block; width: 100%; min-height: var(--target); padding: 0 12px; }
+.menu-item[aria-checked='true'] { color: var(--accent); }
+.menu-item:hover { background: #ffffff0d; }
+
+.toast-place {
+  position: fixed;
+  z-index: 2;
+  right: 16px;
+  bottom: calc(16px + var(--safe-bottom));
+  left: 16px;
+  display: grid;
+  justify-items: center;
+  pointer-events: none;
+}
+.toast {
+  width: 100%;
+  max-width: 340px;
+  padding: 14px 16px;
+  border-radius: var(--control-radius);
+  background: var(--control);
+  animation: appear var(--fast);
+}
+
+@keyframes appear {
+  from { opacity: 0; }
+}

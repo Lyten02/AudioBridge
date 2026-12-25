@@ -1,0 +1,45 @@
+[package]
+name = "audiobridge-ui"
+version = "0.6.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/Lyten02/AudioBridge"
+description = "The AudioBridge window (Linux) and screen (Android): a Tauri shell around ui/"
+
+# Not a member of the service workspace: its clippy, tests and Windows build must not need WebKitGTK.
+[workspace]
+
+[lib]
+name = "audiobridge_ui"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "audiobridge-ui"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The versions Tauri itself uses: the same GTK objects are shared with it.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+webkit2gtk = "3.1"
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

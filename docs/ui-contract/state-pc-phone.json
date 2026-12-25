@@ -1,0 +1,28 @@
+{
+  "type": "state",
+  "service": true,
+  "self": {
+    "id": "7c1f0e6ad2b94c3f8e5a61d0b7f2934c5e8d1a06f3b2c7d9e4f50a1b6c8d2e3f", "name": "lyten-pc", "kind": "pc", "os": "linux", "app": "0.5.0",
+    "link": null,
+    "caps": ["audio", "mic", "micDefault", "volume", "muted", "phoneOnly", "autostart"],
+    "settings": {"audio": true, "mic": true, "micDefault": true, "volume": 45, "muted": false, "phoneOnly": true, "autostart": true}
+  },
+  "peers": [
+    {
+      "id": "3e5d7c9b1a2f4e6d8c0b9a7f5e3d1c2b4a6f8e0d9c7b5a3f1e2d4c6b8a0f9e7d", "name": "POCO F5", "kind": "phone", "os": "android", "app": "0.5.0",
+      "link": {"state": "connected", "path": "lan", "pingMs": 6, "bufferMs": 49, "kbps": 200},
+      "caps": ["mic", "volume", "muted", "headset"],
+      "settings": {
+        "mic": true, "volume": 60, "muted": false,
+        "headset": {"enabled": true, "single": false, "double": "play_pause", "triple": "next", "target": null},
+        "micReady": true
+      }
+    }
+  ],
+  "streams": {
+    "pcAudio": {"state": "playing", "level": 0.42},
+    "mic": {"state": "live", "reason": null, "usedBy": ["Discord"]}
+  },
+  "media": {"playing": true, "app": "Spotify", "title": "Nightcall", "artist": "Kavinsky", "peer": "7c1f0e6ad2b94c3f8e5a61d0b7f2934c5e8d1a06f3b2c7d9e4f50a1b6c8d2e3f"},
+  "setup": []
+}

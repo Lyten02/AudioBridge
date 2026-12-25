@@ -23,6 +23,8 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 [target.'cfg(target_os = "linux")'.dependencies]
 # winit loads libwayland/libX11/libxkbcommon and GL with dlopen: no build-time system libraries.
 eframe = { version = "0.35", default-features = false, features = ["wayland", "x11"] }
+audiobridge-ui-contract = { path = "../ui-contract" }
+tokio = { version = "1", features = ["net", "io-util"] }
 # links libpipewire-0.3 (build: libpipewire-0.3-dev + libclang for bindgen)
 pipewire = { version = "0.10", features = ["v0_3_49"] }
 ksni = { version = "0.3", features = ["blocking"] }

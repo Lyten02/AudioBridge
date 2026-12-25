@@ -13,6 +13,7 @@ use iroh::endpoint::Connection;
 use rtrb::Consumer;
 
 use super::codec::Encoder;
+use super::level::{peak, LevelMeter};
 use crate::proto::{
     DatagramHeader, PacketKind, StreamId, DATAGRAM_HEADER_LEN, FRAME_SAMPLES, MAX_AUDIO_PAYLOAD,
 };
@@ -59,8 +60,8 @@ impl SilenceGate {
     }
 }
 
-pub(crate) fn is_silent(frame: &[f32]) -> bool {
-    frame.iter().all(|s| s.abs() < SILENCE_LEVEL)
+pub(crate) fn is_silent(peak: f32) -> bool {
+    peak < SILENCE_LEVEL
 }
 
 /// Per-destination send counters (one per connected peer).
@@ -68,6 +69,8 @@ pub(crate) fn is_silent(frame: &[f32]) -> bool {
 pub(crate) struct TxStats {
     /// True while non-silent audio is being sent to this destination.
     pub(crate) active: AtomicBool,
+    /// Notified when `active` becomes true (wakes the idle stats loop).
+    pub(crate) started: tokio::sync::Notify,
     pub(crate) bytes: AtomicU64,
 }
 
@@ -84,6 +87,7 @@ struct Target {
 /// State shared between the session (network) side and the sender thread. One encoded stream
 /// fans out to every enabled destination.
 pub(crate) struct TxShared {
+    pub(crate) level: LevelMeter,
     targets: Mutex<Vec<Target>>,
     reset: AtomicBool,
     stop: AtomicBool,
@@ -140,6 +144,7 @@ impl TxStream {
         complexity: i32,
     ) -> Result<(Self, std::thread::Thread)> {
         let shared = Arc::new(TxShared {
+            level: LevelMeter::default(),
             targets: Mutex::new(Vec::new()),
             reset: AtomicBool::new(true),
             stop: AtomicBool::new(false),
@@ -210,7 +215,9 @@ fn sender_loop(stream: StreamId, mut consumer: Consumer<f32>, mut encoder: Encod
                 seq,
             }
             .write(&mut marker);
-            match gate.on_frame(is_silent(&frame)) {
+            let peak = peak(&frame);
+            shared.level.add(peak);
+            match gate.on_frame(is_silent(peak)) {
                 GateAction::Send => {
                     let n = match encoder.encode(&frame, &mut packet[DATAGRAM_HEADER_LEN..]) {
                         Ok(n) => n,
@@ -231,7 +238,9 @@ fn sender_loop(stream: StreamId, mut consumer: Consumer<f32>, mut encoder: Encod
                             send(t, &marker);
                         }
                         send(t, &packet[..len]);
-                        t.stats.active.store(true, Ordering::Relaxed);
+                        if !t.stats.active.swap(true, Ordering::Relaxed) {
+                            t.stats.started.notify_one();
+                        }
                     }
                     seq = seq.wrapping_add(1);
                 }
@@ -273,10 +282,10 @@ mod tests {
 
     #[test]
     fn silence_detection() {
-        assert!(is_silent(&[0.0; 960]));
-        assert!(is_silent(&[1e-6; 960]));
+        assert!(is_silent(peak(&[0.0; 960])));
+        assert!(is_silent(peak(&[1e-6; 960])));
         let mut f = [0.0f32; 960];
-        f[500] = 0.01;
-        assert!(!is_silent(&f));
+        f[500] = -0.01;
+        assert!(!is_silent(peak(&f)));
     }
 }

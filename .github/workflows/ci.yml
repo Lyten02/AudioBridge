@@ -18,18 +18,26 @@ env:
 
 # Self-hosted jobs run on the netcup server's `audiobridge` runner, which already has the
 # toolchains (Rust + targets, JDK 17, Android SDK/NDK r30, cargo-ndk 4.x, cargo-xwin + LLVM).
+# The web screen (ui/) needs Node.js. Its Linux window also needs the WebKitGTK headers, which the runner does not
+# have, so that one job is GitHub-hosted. So is the Rust job, which is required to merge.
 # The Linux desktop job also needs the PipeWire 1.x SDK (headers, pkg-config, libclang); on the
 # runner it is unpacked without root under ~/opt/pipewire-sdk and enabled by its env.sh.
 # Fork PRs are never executed there. CARGO_BUILD_JOBS=2 leaves half of its 4 cores free.
 jobs:
   rust:
     name: Rust (core + android)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, audiobridge]
-    env:
-      CARGO_BUILD_JOBS: 2
+    # required to merge into main, so it does not depend on the self-hosted runner
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk@4
       - name: Clippy (host)
         run: cargo clippy -p audiobridge-core -p audiobridge-android --all-targets -- -D warnings
       - name: Clippy (android arm64)
@@ -58,8 +66,41 @@ jobs:
           path: target/x86_64-pc-windows-msvc/release/AudioBridge.exe
           if-no-files-found: error
 
+  linux-ui:
+    name: Web screen checks + Linux window
+    # the oldest glibc and WebKitGTK the window supports
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ui/src-tauri
+      - name: WebKitGTK build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwebkit2gtk-4.1-dev libdbus-1-dev
+      - name: Types + tests
+        run: cd ui && npm ci && npm run check && npm test
+      - name: Build
+        run: cd ui && npm run tauri build -- --no-bundle
+      - name: Clippy
+        # after the build: it needs ui/dist
+        run: cd ui/src-tauri && cargo clippy --all-targets -- -D warnings
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-ui
+          path: ui/src-tauri/target/release/audiobridge-ui
+          if-no-files-found: error
+
   linux:
     name: Linux desktop (PipeWire)
+    needs: linux-ui
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, audiobridge]
     env:
@@ -67,14 +108,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Clippy
-        run: . "$HOME/opt/pipewire-sdk/env.sh" && cargo clippy -p audiobridge-desktop --all-targets -- -D warnings
+        run: if [ -f "$HOME/opt/pipewire-sdk/env.sh" ]; then . "$HOME/opt/pipewire-sdk/env.sh"; fi && cargo clippy -p audiobridge-desktop --all-targets -- -D warnings
       - name: Tests
-        run: . "$HOME/opt/pipewire-sdk/env.sh" && cargo test -p audiobridge-desktop
+        run: if [ -f "$HOME/opt/pipewire-sdk/env.sh" ]; then . "$HOME/opt/pipewire-sdk/env.sh"; fi && cargo test -p audiobridge-desktop
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-ui
+          path: linux-ui
       - name: Build + package (tar.gz, pacman)
         run: |
-          . "$HOME/opt/pipewire-sdk/env.sh"
+          if [ -f "$HOME/opt/pipewire-sdk/env.sh" ]; then . "$HOME/opt/pipewire-sdk/env.sh"; fi
           cargo build -p audiobridge-desktop --release
-          scripts/package-linux.sh
+          scripts/package-linux.sh target/release/AudioBridge linux-ui/audiobridge-ui
       - uses: actions/upload-artifact@v4
         with:
           name: AudioBridge-linux-x86_64
@@ -89,25 +134,36 @@ jobs:
       CARGO_BUILD_JOBS: 2
     steps:
       - uses: actions/checkout@v4
-      - name: Assemble + unit tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Web screen packages
+        run: cd ui && npm ci
+      - name: Debug APK
         if: github.event_name == 'pull_request'
-        run: cd android && bash ./gradlew :app:assembleDebug :app:testDebugUnitTest
+        # the Tauri CLI looks for NDK_HOME
+        run: cd ui && NDK_HOME="${NDK_HOME:-$ANDROID_NDK_HOME}" npm run tauri android build -- --apk --debug --target aarch64
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'pull_request'
         with:
           name: app-debug.apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: ui/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
           if-no-files-found: error
-      - name: Assemble signed release + unit tests
+      - name: Signed release APK
         # the release key lives on the runner host (AUDIOBRIDGE_KEYSTORE_PROPS in the runner's .env)
         if: github.event_name != 'pull_request'
-        run: cd android && bash ./gradlew :app:assembleRelease :app:testDebugUnitTest && cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/AudioBridge.apk
+        run: |
+          cd ui && NDK_HOME="${NDK_HOME:-$ANDROID_NDK_HOME}" npm run tauri android build -- --apk --target aarch64
+          cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk ../AudioBridge.apk
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:
           name: AudioBridge.apk
-          path: android/app/build/outputs/apk/release/AudioBridge.apk
+          path: AudioBridge.apk
           if-no-files-found: error
+      - name: Unit tests
+        # after the build: Tauri has written the Gradle files it includes
+        run: cd ui/src-tauri/gen/android && bash ./gradlew :app:testUniversalDebugUnitTest -PskipRust
 
   desktop-tests:
     # the desktop crate's tests need a real Windows host, so this one stays GitHub-hosted

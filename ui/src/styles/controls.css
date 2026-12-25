@@ -1,0 +1,122 @@
+/* Buttons, switch, rows and tiles. */
+.round {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--target);
+  height: var(--target);
+  border-radius: var(--button-radius);
+}
+.round.filled { position: relative; isolation: isolate; border-radius: 50%; color: var(--background); }
+.round.filled::before { content: ''; position: absolute; z-index: -1; inset: 2px; border-radius: 50%; background: var(--text); }
+@media (hover: hover) {
+  .round:not(.filled):hover { background: var(--control); }
+}
+
+.primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: var(--control-height);
+  padding: 8px 24px;
+  border-radius: var(--control-radius);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.switch-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--target);
+  height: var(--target);
+  border-radius: var(--button-radius);
+}
+
+/* The colours are layers that fade, so a switch animates without repainting. */
+.knob {
+  position: relative;
+  flex: none;
+  width: 46px;
+  height: 28px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--switch-off);
+}
+.knob::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity var(--fast) var(--ease);
+}
+.knob::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--knob-off);
+  transition: transform var(--fast) var(--ease);
+}
+.knob.on::before { opacity: 1; }
+.knob.on::after { background: var(--on-accent); transform: translateX(18px); }
+
+.rows { margin-top: var(--small-gap); }
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  width: 100%;
+  min-height: var(--control-height);
+  border-radius: var(--button-radius);
+}
+.row.danger { color: var(--danger); }
+.row.accent { color: var(--accent); }
+.row-text { flex: 1; min-width: 0; }
+.row-value {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 190px;
+  color: var(--accent);
+  font-weight: 500;
+  text-align: end;
+}
+.disabled { opacity: .4; }
+
+.tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--small-gap); }
+.volume + .tiles { margin-top: var(--small-gap); }
+.tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: var(--control-height);
+  padding: 6px 13px;
+  overflow: hidden;
+  border-radius: var(--control-radius);
+  background: var(--control);
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 500;
+}
+.tile::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--tile-on);
+  opacity: 0;
+  transition: opacity var(--fast);
+}
+.tile.on { color: var(--on-tile-on); }
+.tile.on::before { opacity: 1; }
+.tile > * { position: relative; }
+.fit { flex: 1; min-width: 0; white-space: nowrap; }
+.fit > span { display: inline-block; transform-origin: left center; }

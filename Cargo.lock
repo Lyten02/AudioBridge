@@ -253,10 +253,11 @@ dependencies = [
 
 [[package]]
 name = "audiobridge-android"
-version = "0.4.0"
+version = "0.6.0"
 dependencies = [
  "android_logger",
  "audiobridge-core",
+ "audiobridge-ui-contract",
  "jni 0.21.1",
  "libc",
  "log",
@@ -270,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "audiobridge-core"
-version = "0.4.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "audiobridge-opus-sys",
@@ -290,10 +291,11 @@ dependencies = [
 
 [[package]]
 name = "audiobridge-desktop"
-version = "0.4.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "audiobridge-core",
+ "audiobridge-ui-contract",
  "eframe",
  "futures-util",
  "ksni",
@@ -313,9 +315,18 @@ dependencies = [
 
 [[package]]
 name = "audiobridge-opus-sys"
-version = "0.4.0"
+version = "0.6.0"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "audiobridge-ui-contract"
+version = "0.6.0"
+dependencies = [
+ "audiobridge-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

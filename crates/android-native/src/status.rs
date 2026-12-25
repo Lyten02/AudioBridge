@@ -1,9 +1,11 @@
 //! Pure mapping from core `HubStatus` to the Kotlin-facing statusJson (v2), plus the listener notification gate.
 //!
 //! Schema (all keys always present):
-//! `{"state","micEnabled","micCapturing","micWanted","pcAudioActive","peers":[{"id","name","state","path","rttMs",
-//! "pcAudioEnabled","micEnabled","micDemanded","pcMic","micDefault","pcVolume","pcMuted","media":{...},"pcAudio":{...},
-//! "mic":{...},"error"}]}`
+//! `{"state","dormant","micEnabled","micCapturing","micWanted","pcAudioActive","peers":[{"id","name","state","path",
+//! "rttMs","pcAudioEnabled","micEnabled","micDemanded","pcMic","micDefault","pcVolume","pcMuted","media":{...},
+//! "pcAudio":{...},"mic":{...},"error"}]}`
+//!
+//! `dormant` = no PC is reachable and the search is suspended until a wake (all peers are then `reconnecting`).
 //!
 //! Remote controls of each PC as it last reported them: `pcMic` is its own mic switch (`micEnabled` stays the
 //! effective state), `micDefault` = its virtual mic is the Windows default recording device, `pcVolume` = its default
@@ -122,12 +124,12 @@ impl PeerView {
         }
     }
 
-    /// A paired PC that has no connection task yet (the hub is still starting or failed to start).
-    pub fn starting(id: &str, name: &str, error: Option<String>) -> Self {
+    /// A paired PC that has no connection task: the hub is still starting, failed to start or is dormant.
+    fn without_hub(id: &str, name: &str, state: ConnState, error: Option<String>) -> Self {
         PeerView {
             id: id.to_owned(),
             name: name.to_owned(),
-            state: "starting",
+            state: state_str(state),
             path: None,
             rtt_ms: None,
             pc_audio_enabled: false,
@@ -168,6 +170,8 @@ impl PeerView {
 #[serde(rename_all = "camelCase")]
 pub struct StatusView {
     pub state: &'static str,
+    /// No PC is reachable; the hub is shut down until a wake.
+    pub dormant: bool,
     pub mic_enabled: bool,
     pub mic_capturing: bool,
     pub mic_wanted: bool,
@@ -180,6 +184,7 @@ impl StatusView {
     pub fn idle() -> Self {
         StatusView {
             state: "idle",
+            dormant: false,
             mic_enabled: false,
             mic_capturing: false,
             mic_wanted: false,
@@ -197,10 +202,25 @@ impl StatusView {
         StatusView {
             state: "running",
             mic_enabled,
-            mic_capturing: false,
-            mic_wanted: false,
-            pc_audio_active: false,
-            peers: peers.into_iter().map(|(id, name)| PeerView::starting(id, name, error.map(str::to_owned))).collect(),
+            peers: peers
+                .into_iter()
+                .map(|(id, name)| PeerView::without_hub(id, name, ConnState::Starting, error.map(str::to_owned)))
+                .collect(),
+            ..Self::idle()
+        }
+    }
+
+    /// No PC was reachable, so the hub was shut down until a wake; every peer is shown as offline.
+    pub fn dormant<'a>(peers: impl IntoIterator<Item = (&'a str, &'a str)>, mic_enabled: bool) -> Self {
+        StatusView {
+            state: "running",
+            dormant: true,
+            mic_enabled,
+            peers: peers
+                .into_iter()
+                .map(|(id, name)| PeerView::without_hub(id, name, ConnState::Reconnecting, None))
+                .collect(),
+            ..Self::idle()
         }
     }
 
@@ -213,6 +233,7 @@ impl StatusView {
     ) -> Self {
         StatusView {
             state: "running",
+            dormant: false,
             mic_enabled: s.mic_enabled,
             mic_capturing,
             mic_wanted: s.mic_wanted,
@@ -221,7 +242,7 @@ impl StatusView {
                 .into_iter()
                 .map(|(id, name)| match s.peers.iter().find(|p| p.id == id) {
                     Some(p) => PeerView::from_status(id, name, &p.status),
-                    None => PeerView::starting(id, name, None),
+                    None => PeerView::without_hub(id, name, ConnState::Starting, None),
                 })
                 .collect(),
         }
@@ -234,6 +255,7 @@ impl StatusView {
 
     fn same_meaning(&self, o: &Self) -> bool {
         self.state == o.state
+            && self.dormant == o.dormant
             && self.mic_enabled == o.mic_enabled
             && self.mic_capturing == o.mic_capturing
             && self.mic_wanted == o.mic_wanted
@@ -348,7 +370,7 @@ impl NotifyGate {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use audiobridge_core::session::{PcControls, PcMedia, PeerStatus, Playback, Volume};
 
@@ -356,10 +378,14 @@ mod tests {
         StreamStats { active, buffer_ms, underruns: 3, lost_packets: 7, kbps }
     }
 
-    fn connected(name: Option<&str>) -> Status {
+    pub fn connected(name: Option<&str>) -> Status {
         Status {
             state: ConnState::Connected,
             peer_name: name.map(str::to_owned),
+            peer_id: None,
+            peer_info: None,
+            pc_extra: Default::default(),
+            phone_extra: None,
             path: Some(PathKind::Tailscale),
             rtt_ms: Some(4.234),
             pc_audio_enabled: true,
@@ -381,7 +407,7 @@ mod tests {
 
     fn hub(peers: Vec<(&str, Status)>) -> HubStatus {
         HubStatus {
-            peers: peers.into_iter().map(|(id, status)| PeerStatus { id: id.into(), status, muted: false }).collect(),
+            peers: peers.into_iter().map(|(id, status)| PeerStatus { id: id.into(), status, muted: false, resting: false }).collect(),
             mic_enabled: true,
             mic_wanted: false,
             pc_audio_active: true,
@@ -401,6 +427,7 @@ mod tests {
                 .unwrap();
         let expected = serde_json::json!({
             "state": "running",
+            "dormant": false,
             "micEnabled": true,
             "micCapturing": true,
             "micWanted": false,
@@ -456,7 +483,7 @@ mod tests {
     fn idle_has_every_key() {
         let v: serde_json::Value = serde_json::from_str(&StatusView::idle().to_json()).unwrap();
         let obj = v.as_object().unwrap();
-        for key in ["state", "micEnabled", "micCapturing", "micWanted", "pcAudioActive", "peers"] {
+        for key in ["state", "dormant", "micEnabled", "micCapturing", "micWanted", "pcAudioActive", "peers"] {
             assert!(obj.contains_key(key), "missing {key}");
         }
         assert_eq!(v["state"], "idle");
@@ -479,6 +506,15 @@ mod tests {
         assert!(peers[0]["path"].is_null() && peers[0]["rttMs"].is_null());
         assert_eq!(peers[0]["pcAudio"]["active"], false);
         assert_eq!(peers[0]["media"], serde_json::json!({"playback": "none", "app": "", "title": "", "artist": ""}));
+    }
+
+    #[test]
+    fn dormant_shows_every_peer_offline() {
+        let v = StatusView::dormant(CONFIGURED, true);
+        let json: serde_json::Value = serde_json::from_str(&v.to_json()).unwrap();
+        assert_eq!((json["state"].as_str(), json["dormant"].as_bool()), (Some("running"), Some(true)));
+        assert_eq!(v.peers.iter().map(|p| p.state).collect::<Vec<_>>(), ["reconnecting"; 2]);
+        assert_eq!(classify(&StatusView { dormant: false, ..v.clone() }, &v), Change::Meaningful);
     }
 
     #[test]

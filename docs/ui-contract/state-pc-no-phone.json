@@ -1,0 +1,17 @@
+{
+  "type": "state",
+  "service": true,
+  "self": {
+    "id": "7c1f0e6ad2b94c3f8e5a61d0b7f2934c5e8d1a06f3b2c7d9e4f50a1b6c8d2e3f", "name": "lyten-pc", "kind": "pc", "os": "linux", "app": "0.5.0",
+    "link": null,
+    "caps": ["audio", "mic", "micDefault", "volume", "muted", "phoneOnly", "autostart"],
+    "settings": {"audio": true, "mic": true, "micDefault": false, "volume": 45, "muted": false, "phoneOnly": false, "autostart": true}
+  },
+  "peers": [],
+  "streams": {
+    "pcAudio": {"state": "idle", "level": 0.0},
+    "mic": {"state": "blocked", "reason": "offline", "usedBy": []}
+  },
+  "media": null,
+  "setup": []
+}

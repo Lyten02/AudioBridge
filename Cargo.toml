@@ -1,9 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/opus-sys", "crates/desktop", "crates/android-native"]
+members = ["crates/core", "crates/ui-contract", "crates/opus-sys", "crates/desktop", "crates/android-native"]
+# The window has its own lock file and dependencies (WebKitGTK).
+exclude = ["ui/src-tauri"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.6.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Lyten02/AudioBridge"
@@ -12,7 +14,8 @@ repository = "https://github.com/Lyten02/AudioBridge"
 audiobridge-core = { path = "crates/core" }
 audiobridge-opus-sys = { path = "crates/opus-sys" }
 cc = "1"
-iroh = "1.3.0"
+# Exact version: the path selector (session/path.rs) uses an API without semver guarantees.
+iroh = { version = "=1.3.0", features = ["unstable-custom-transports"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 tokio-util = "0.7"
 anyhow = "1"

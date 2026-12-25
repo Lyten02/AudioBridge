@@ -68,6 +68,11 @@ const PAD: f32 = 16.0;
 const GAP: f32 = 12.0;
 const TILE_H: f32 = 148.0;
 
+/// «Только на телефоне» row (Linux local mute).
+#[cfg(target_os = "linux")]
+#[path = "linux/ui_local_mute.rs"]
+mod local_mute;
+
 /// Opens the window and blocks until it is closed (the app keeps running in the tray).
 pub fn run_window() {
     let viewport = egui::ViewportBuilder::default()
@@ -154,6 +159,9 @@ fn setup_style(ctx: &egui::Context) {
     ctx.global_style_mut(|s| {
         s.spacing.item_spacing = vec2(8.0, 8.0);
         s.spacing.button_padding = vec2(14.0, 7.0);
+        // Keep even the expanded floating scrollbar inside the window's right padding.
+        s.spacing.scroll.bar_width = 8.0;
+        s.spacing.scroll.content_margin.right = 12;
     });
 }
 
@@ -280,8 +288,9 @@ fn open_url(url: &str) {
 // ---------------------------------------------------------------------------------------------
 // Drawing primitives
 
-/// Outline of a rounded rectangle (clockwise, 9 points per corner).
-fn rounded_points(rect: Rect, r: f32) -> Vec<Pos2> {
+/// Raw meshes bypass egui's feathering. Fade to premultiplied transparent black
+/// across one physical pixel, centered on the rounded outline.
+fn gradient_rect(painter: &Painter, rect: Rect, r: f32, from: Color32, to: Color32) {
     let r = r.min(rect.width() / 2.0).min(rect.height() / 2.0);
     let corners = [
         (pos2(rect.right() - r, rect.bottom() - r), 0.0),
@@ -289,34 +298,36 @@ fn rounded_points(rect: Rect, r: f32) -> Vec<Pos2> {
         (pos2(rect.left() + r, rect.top() + r), 180.0),
         (pos2(rect.right() - r, rect.top() + r), 270.0),
     ];
-    let mut pts = Vec::with_capacity(36);
-    for (c, start) in corners {
-        for i in 0..=8 {
-            let a = (start + 90.0 * i as f32 / 8.0_f32).to_radians();
-            pts.push(pos2(c.x + r * a.cos(), c.y + r * a.sin()));
-        }
-    }
-    pts
-}
-
-/// Rounded rectangle filled with the brand gradient (mostly left → right), with a soft edge.
-fn gradient_rect(painter: &Painter, rect: Rect, r: f32, from: Color32, to: Color32) {
-    let pts = rounded_points(rect, r);
+    let scale = painter.ctx().pixels_per_point();
+    let half_pixel = 0.5 / scale;
+    // Keep chord error below 0.04 physical pixels as the radius grows.
+    let steps = (3.0 * (r * scale).sqrt()).ceil() as u32;
+    let n = 4 * (steps + 1);
     let color = |p: Pos2| {
         let t = (p.x - rect.left()) / rect.width() * 0.8 + (p.y - rect.top()) / rect.height() * 0.2;
         from.lerp_to_gamma(to, t.clamp(0.0, 1.0))
     };
     let mut mesh = Mesh::default();
+    mesh.reserve_vertices(1 + 2 * n as usize);
+    mesh.reserve_triangles(3 * n as usize);
     mesh.colored_vertex(rect.center(), color(rect.center()));
-    for p in &pts {
-        mesh.colored_vertex(*p, color(*p));
+    for (center, start) in corners {
+        for i in 0..=steps {
+            let angle = (start + 90.0 * i as f32 / steps as f32).to_radians();
+            let normal = egui::Vec2::angled(angle);
+            let inner = center + normal * (r - half_pixel);
+            mesh.colored_vertex(inner, color(inner));
+            mesh.colored_vertex(center + normal * (r + half_pixel), Color32::TRANSPARENT);
+        }
     }
-    let n = pts.len() as u32;
     for i in 0..n {
-        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+        let a = 1 + 2 * i;
+        let b = 1 + 2 * ((i + 1) % n);
+        mesh.add_triangle(0, a, b);
+        mesh.add_triangle(a, a + 1, b);
+        mesh.add_triangle(b, a + 1, b + 1);
     }
     painter.add(Shape::mesh(mesh));
-    painter.add(Shape::closed_line(pts, Stroke::new(1.0, Color32::from_white_alpha(30))));
 }
 
 fn arc(center: Pos2, radius: f32, from_deg: f32, to_deg: f32) -> Vec<Pos2> {
@@ -509,7 +520,8 @@ impl eframe::App for UiApp {
         }
 
         ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, BG);
-        egui::Frame::new().inner_margin(Margin::same(PAD as i8)).show(ui, |ui| {
+        let margin = Margin { right: 4, ..Margin::same(PAD as i8) };
+        egui::Frame::new().inner_margin(margin).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = GAP;
                 hero(ui, &status, live, settings.service_enabled);
@@ -527,6 +539,8 @@ impl eframe::App for UiApp {
                 } else if !connected || self.show_qr {
                     warnings(ui, &devices, &settings);
                     self.qr_card(ui, pairing.as_deref(), connected, &status);
+                    #[cfg(target_os = "linux")]
+                    local_mute::row(ui, &settings, &status);
                 } else {
                     warnings(ui, &devices, &settings);
                     connected_cards(ui, &status, &settings, &devices, &mut self.volume_edit);
@@ -536,7 +550,9 @@ impl eframe::App for UiApp {
                 }
                 card(ui, CARD, CARD_STROKE, |ui| {
                     if switch_row(ui, AUTOSTART_TITLE, Some("Работает в фоне из трея"), settings.autostart) {
-                        sh.set_autostart(!settings.autostart);
+                        if let Err(e) = sh.set_autostart(!settings.autostart) {
+                            tracing::warn!("autostart update failed: {e:#}");
+                        }
                     }
                 });
                 footer(ui);
@@ -698,6 +714,8 @@ fn connected_cards(
         sh.set_mic(!settings.mic_enabled);
     }
 
+    #[cfg(target_os = "linux")]
+    local_mute::row(ui, settings, status);
     controls_card(ui, status, devices, edit);
 
     // numbers
@@ -827,10 +845,14 @@ fn level_slider(ui: &mut Ui, level: Option<u8>, edit: &mut Option<f32>) -> Optio
     let v = ui.visuals_mut();
     v.selection.bg_fill = TEAL;
     v.widgets.inactive.bg_fill = TOGGLE_OFF;
+    v.widgets.inactive.corner_radius = CornerRadius::same(4);
     v.widgets.inactive.fg_stroke = Stroke::new(2.0, Color32::WHITE);
     v.widgets.hovered.bg_fill = Color32::WHITE;
     v.widgets.active.bg_fill = Color32::WHITE;
-    let slider = egui::Slider::new(&mut value, 0.0..=100.0).show_value(false).trailing_fill(true);
+    let slider = egui::Slider::new(&mut value, 0.0..=100.0)
+        .show_value(false)
+        .handle_shape(egui::style::HandleShape::Circle)
+        .trailing_fill(true);
     let resp = ui.add_enabled(enabled, slider);
     *edit = (resp.dragged() || resp.is_pointer_button_down_on()).then_some(value);
     let now = value.round() as u8;

@@ -1,0 +1,18 @@
+[
+  {"id": "1", "cmd": "set", "target": "self", "key": "volume", "value": 40},
+  {"id": "2", "cmd": "set", "target": "7c1f0e6ad2b94c3f8e5a61d0b7f2934c5e8d1a06f3b2c7d9e4f50a1b6c8d2e3f", "key": "phoneOnly", "value": true},
+  {"id": "3", "cmd": "set", "target": "7c1f0e6ad2b94c3f8e5a61d0b7f2934c5e8d1a06f3b2c7d9e4f50a1b6c8d2e3f", "key": "autostart", "value": false},
+  {"id": "4", "cmd": "set", "target": "3e5d7c9b1a2f4e6d8c0b9a7f5e3d1c2b4a6f8e0d9c7b5a3f1e2d4c6b8a0f9e7d", "key": "muted", "value": true},
+  {"id": "5", "cmd": "set", "target": "3e5d7c9b1a2f4e6d8c0b9a7f5e3d1c2b4a6f8e0d9c7b5a3f1e2d4c6b8a0f9e7d", "key": "headset", "value": {"enabled": true, "single": false, "double": "play_pause", "triple": "none", "target": null}},
+  {"id": "16", "cmd": "set", "target": "self", "key": "mutedPcs", "value": ["a94b3d5e1f6072c8b9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"]},
+  {"id": "6", "cmd": "set", "target": "self", "key": "micDefault", "value": true},
+  {"id": "7", "cmd": "service", "on": false},
+  {"id": "8", "cmd": "media", "target": "self", "action": "playPause"},
+  {"id": "9", "cmd": "media", "target": "7c1f0e6ad2b94c3f8e5a61d0b7f2934c5e8d1a06f3b2c7d9e4f50a1b6c8d2e3f", "action": "next"},
+  {"id": "10", "cmd": "pairing"},
+  {"id": "11", "cmd": "unpair", "target": "7c1f0e6ad2b94c3f8e5a61d0b7f2934c5e8d1a06f3b2c7d9e4f50a1b6c8d2e3f"},
+  {"id": "12", "cmd": "wake"},
+  {"id": "13", "cmd": "setup", "step": "battery"},
+  {"id": "14", "cmd": "scan"},
+  {"id": "15", "cmd": "quit"}
+]

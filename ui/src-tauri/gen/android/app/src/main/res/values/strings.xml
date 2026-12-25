@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">AudioBridge</string>
+
+    <!-- Notification -->
+    <string name="channel_status">Статус соединения</string>
+    <string name="channel_status_desc">Постоянное уведомление, пока AudioBridge работает в фоне</string>
+    <string name="notif_connected">Подключено: %1$s</string>
+    <string name="notif_connected_one_path">Подключено: %1$s · %2$s</string>
+    <string name="notif_connecting">Подключение…</string>
+    <string name="notif_offline">Нет связи</string>
+    <string name="notif_dormant">Компьютеры не в сети. Поиск приостановлен</string>
+    <string name="notif_action_connect">Подключиться</string>
+    <string name="notif_mic_live">Микрофон передаётся на ПК</string>
+    <string name="notif_mic_ready">Микрофон включён</string>
+    <string name="notif_action_mic_on">Включить микрофон</string>
+    <string name="notif_action_mic_off">Выключить микрофон</string>
+    <string name="notif_action_mute_all">Выключить звук</string>
+    <string name="notif_action_unmute_all">Включить звук</string>
+
+    <!-- Paths -->
+    <string name="path_lan">Локальная сеть</string>
+    <string name="path_tailscale">Tailscale</string>
+    <string name="path_direct">Напрямую через интернет</string>
+    <string name="path_relay">Через relay-сервер</string>
+
+    <!-- Onboarding -->
+    <string name="scan_failed">Не удалось открыть сканер QR-кодов</string>
+    <string name="scan_invalid">Это не QR-код AudioBridge</string>
+    <string name="pc_added">Компьютер %1$s добавлен</string>
+    <string name="pc_updated">Компьютер %1$s обновлён</string>
+
+    <!-- Mic -->
+    <string name="mic_permission_denied">Без разрешения микрофон не работает</string>
+
+    <!-- Headphone buttons -->
+    <string name="headset_media_source">%1$s на %2$s</string>
+</resources>

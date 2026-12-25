@@ -8,6 +8,7 @@ use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
 use crate::audio::{self, AudioEngine, Hooks};
+use crate::endpoints::DefaultKind;
 use crate::media::MediaTransport;
 use crate::shared::{shared, MainCmd};
 
@@ -24,10 +25,12 @@ impl Running {
         let server = rt.block_on(Server::start(ServerConfig {
             data_dir: sh.data_dir.clone(),
             pc_name: sh.pc_name.clone(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
         })).context("starting network server")?;
         let settings = sh.settings();
         server.set_pc_audio_enabled(settings.pc_audio_enabled);
         server.set_mic_enabled(settings.mic_enabled);
+        server.set_extra(settings.pc_extra());
         let capture = server.pc_audio_capture();
         let playout = server.mic_playout();
         sh.install_server(server);
@@ -43,6 +46,10 @@ impl Running {
             on_devices: Box::new(|d| shared().set_devices(d)),
             on_demand: Box::new(|v| shared().set_mic_demand(v)),
             on_volume: Box::new(|v| shared().set_pc_volume_state(v)),
+            #[cfg(target_os = "linux")]
+            on_local_mute: Box::new(|state| shared().set_local_mute_state(state)),
+            #[cfg(target_os = "linux")]
+            on_mic_users: Box::new(|users| shared().set_mic_users(users)),
         }) {
             Ok(audio) => audio,
             Err(error) => {
@@ -52,6 +59,9 @@ impl Running {
             }
         };
         sh.set_audio_sender(audio.sender());
+        // Where local mute (Linux) restores the default, also right after a crash left it ours.
+        #[cfg(target_os = "linux")]
+        let _ = audio.sender().send(crate::audio::AudioMsg::LastRender(settings.last_default_render.clone()));
         let watchers = sh.spawn_watchers(rt, audio.sender(), generation);
         tracing::info!("service started (generation={generation})");
         Ok(Self { audio, media, watchers })
@@ -83,8 +93,9 @@ fn shutdown_server(rt: &Runtime) {
     }
 }
 
-fn set_default(id: &str, what: &str) {
-    match audio::set_default_endpoint(id) {
+fn set_default(id: &str, kind: DefaultKind) {
+    let what = kind.label();
+    match audio::set_default_endpoint(id, kind) {
         Ok(()) => tracing::info!("default {what} device set to {id}"),
         Err(error) => tracing::warn!("setting default {what} device failed: {error:#}"),
     }
@@ -99,7 +110,7 @@ fn restore_devices(enabled: bool) {
     if enabled {
         if settings.mic_enabled && settings.resume_mic_default {
             if let Some(id) = &devices.cable_capture_id {
-                set_default(id, "recording");
+                set_default(id, DefaultKind::Recording);
             }
         }
     } else {
@@ -107,17 +118,24 @@ fn restore_devices(enabled: bool) {
     }
     if !enabled && devices.default_capture_is_cable {
         if let Some(target) = devices.capture_restore_candidate(settings.last_default_capture.as_deref()) {
-            set_default(&target.id, "recording");
+            set_default(&target.id, DefaultKind::Recording);
         } else {
             tracing::warn!("cannot restore recording device: no non-CABLE endpoint");
         }
     }
     if devices.default_is_cable && (!enabled || settings.pc_audio_enabled) {
         if let Some(target) = devices.render_restore_candidate(settings.last_default_render.as_deref()) {
-            set_default(&target.id, "playback");
+            set_default(&target.id, DefaultKind::Playback);
         } else {
             tracing::warn!("cannot restore playback device: no non-CABLE endpoint");
         }
+    }
+    // Local mute (Linux): the engine restores the real default before dropping its sink; this
+    // covers an engine that could not finish (no WirePlumber answer). It writes only while the
+    // *configured* default is still ours: a late effective one must not override the user's pick.
+    #[cfg(target_os = "linux")]
+    if !enabled && devices.default_render_is_ours {
+        let _ = audio::undo_local_mute_default(settings.last_default_render.as_deref());
     }
 }
 
@@ -129,6 +147,8 @@ pub fn supervise(rt: Runtime, commands: Receiver<MainCmd>, windows: Sender<()>) 
     let sh = shared();
     let mut running = None;
     let mut generation = 0;
+    #[cfg(target_os = "linux")]
+    let mut recovery = None;
     let start = |generation| match Running::start(&rt, generation) {
         Ok(service) => {
             restore_devices(true);
@@ -143,6 +163,15 @@ pub fn supervise(rt: Runtime, commands: Receiver<MainCmd>, windows: Sender<()>) 
     };
     if sh.settings().service_enabled {
         running = start(generation);
+    } else {
+        // A crash after «Выключить» was saved but before the engine undid local mute leaves the
+        // default on our absent sink, and no engine runs to fix it.
+        #[cfg(target_os = "linux")]
+        // WirePlumber may not have published the defaults yet at login: asked again in the
+        // background while the service stays off.
+        {
+            recovery = audio::recover_local_mute_default(sh.settings().last_default_render.clone(), || !shared().settings().service_enabled);
+        }
     }
     while let Ok(command) = commands.recv() {
         match command {
@@ -152,6 +181,11 @@ pub fn supervise(rt: Runtime, commands: Receiver<MainCmd>, windows: Sender<()>) 
                 if enabled == running.is_some() { continue; }
                 sh.persist_enabled(enabled);
                 if enabled {
+                    // Ended before the engine starts: it must never undo the new takeover.
+                    #[cfg(target_os = "linux")]
+                    if let Some(recovery) = recovery.take() {
+                        recovery.cancel();
+                    }
                     generation += 1;
                     running = start(generation);
                 } else if let Some(service) = running.take() {
@@ -160,15 +194,21 @@ pub fn supervise(rt: Runtime, commands: Receiver<MainCmd>, windows: Sender<()>) 
             }
             MainCmd::Remote { generation: incoming, request } => {
                 if accepts_remote(running.is_some(), generation, incoming) {
-                    sh.apply_request(request);
+                    if let Err(error) = sh.apply_request(request) {
+                        tracing::warn!("phone request {request:?} failed: {error:#}");
+                    }
                 }
             }
-            MainCmd::DefaultDevice { generation: incoming, id, what } => {
+            MainCmd::DefaultDevice { generation: incoming, id, kind } => {
                 if accepts_remote(running.is_some(), generation, incoming) {
-                    set_default(&id, what);
+                    set_default(&id, kind);
                 }
             }
         }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(recovery) = recovery {
+        recovery.cancel();
     }
     if let Some(service) = running {
         service.stop(&rt);

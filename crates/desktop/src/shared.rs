@@ -7,7 +7,9 @@ use std::sync::{Mutex, OnceLock};
 
 use audiobridge_core::pairing::PairingInfo;
 use audiobridge_core::proto::MAX_LEVEL;
-use audiobridge_core::session::{ConnState, PcMedia, PcRequest, PhoneRequest, Server, Status, Volume};
+use audiobridge_core::session::{
+    ConnState, MediaCommand, PcMedia, PcRequest, PhoneRequest, Server, Status, Volume,
+};
 use tokio::task::JoinHandle;
 #[cfg(windows)]
 use windows::Win32::Foundation::HWND;
@@ -16,17 +18,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
 };
 
+#[cfg(target_os = "linux")]
+use crate::audio::LocalMuteState;
 use crate::audio::{AudioMsg, AudioSender, Desired, DeviceSummary};
+use crate::endpoints::DefaultKind;
 #[cfg(windows)]
 use crate::cable_install::InstallState;
-use crate::settings::Settings;
+use crate::settings::{LastPhone, Settings};
 use crate::{autostart, tray};
 
 pub enum MainCmd {
     Show,
     Exit,
     SetEnabled(bool),
-    DefaultDevice { generation: u64, id: String, what: &'static str },
+    DefaultDevice { generation: u64, id: String, kind: DefaultKind },
     Remote { generation: u64, request: PcRequest },
 }
 
@@ -48,6 +53,16 @@ pub struct Shared {
     exiting: AtomicBool,
     service_generation: AtomicU64,
     audio_tx: Mutex<Option<AudioSender>>,
+    /// The last `Desired` sent to this service generation's engine.
+    last_desired: Mutex<Option<Desired>>,
+    #[cfg(target_os = "linux")]
+    local_mute_state: Mutex<LocalMuteState>,
+    /// Apps recording the virtual mic.
+    #[cfg(target_os = "linux")]
+    mic_users: Mutex<Vec<String>>,
+    /// Wakes the UI socket's publisher.
+    #[cfg(target_os = "linux")]
+    ui_changed: tokio::sync::watch::Sender<()>,
     media_tx: Mutex<Option<crate::media::Sender>>,
     #[cfg(windows)]
     cable_install: Mutex<InstallState>,
@@ -89,6 +104,13 @@ pub fn init(
         exiting: AtomicBool::new(false),
         service_generation: AtomicU64::new(0),
         audio_tx: Mutex::new(None),
+        last_desired: Mutex::new(None),
+        #[cfg(target_os = "linux")]
+        local_mute_state: Mutex::new(LocalMuteState::Off),
+        #[cfg(target_os = "linux")]
+        mic_users: Mutex::default(),
+        #[cfg(target_os = "linux")]
+        ui_changed: tokio::sync::watch::channel(()).0,
         media_tx: Mutex::new(None),
         #[cfg(windows)]
         cable_install: Mutex::new(InstallState::Idle),
@@ -122,10 +144,12 @@ impl WindowState {
     }
 }
 
-fn stopped_status(settings: &Settings) -> Status {
+pub(crate) fn stopped_status(settings: &Settings) -> Status {
     Status {
         state: ConnState::Stopped,
         peer_name: None,
+        peer_id: None,
+        peer_info: None,
         path: None,
         rtt_ms: None,
         pc_audio_enabled: settings.pc_audio_enabled,
@@ -134,7 +158,9 @@ fn stopped_status(settings: &Settings) -> Status {
         pc_audio: Default::default(),
         mic: Default::default(),
         pc: Default::default(),
+        pc_extra: Default::default(),
         phone: None,
+        phone_extra: None,
         media: Default::default(),
         last_error: None,
     }
@@ -163,6 +189,40 @@ impl Shared {
         lock(&self.pairing).as_ref().map(PairingInfo::to_uri)
     }
 
+    /// Network id of this PC; empty until the first start created it.
+    #[cfg(target_os = "linux")]
+    pub fn device_id(&self) -> String {
+        lock(&self.pairing).as_ref().map(PairingInfo::peer_id).unwrap_or_default()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn mic_users(&self) -> Vec<String> {
+        lock(&self.mic_users).clone()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn set_mic_users(&self, users: Vec<String>) {
+        *lock(&self.mic_users) = users;
+        self.repaint();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn take_pc_audio_level(&self) -> f32 {
+        let mut level = 0.0;
+        self.with_server(|s| level = s.take_pc_audio_level());
+        level
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn ui_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.ui_changed.subscribe()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn notify_ui(&self) {
+        self.ui_changed.send_replace(());
+    }
+
     pub fn set_enabled(&self, enabled: bool) {
         let _ = self.main_tx.send(MainCmd::SetEnabled(enabled));
     }
@@ -182,6 +242,11 @@ impl Shared {
         *lock(&self.status) = status;
         *lock(&self.audio_tx) = None;
         *lock(&self.media_tx) = None;
+        #[cfg(target_os = "linux")]
+        {
+            *lock(&self.local_mute_state) = LocalMuteState::Off;
+            lock(&self.mic_users).clear();
+        }
         self.update_tray(false, "AudioBridge — Выключено".into());
         self.repaint();
     }
@@ -205,6 +270,8 @@ impl Shared {
             // Serialize mutation and tmp+rename with every other settings writer.
             s.save(&self.data_dir);
         }
+        let extra = self.settings().pc_extra();
+        self.with_server(|s| s.set_extra(extra));
         self.repaint();
     }
 
@@ -220,6 +287,50 @@ impl Shared {
                 Some(target) => self.restore_default_render(target.id.clone()),
                 None => tracing::warn!("default playback device is VB-CABLE and no other playback device is active"),
             }
+        }
+    }
+
+    /// «Только на телефоне» (Linux): the PC's speakers stay silent while its audio goes to the
+    /// phone. The engine applies it (see `linux/audio/local_policy.rs`).
+    #[cfg(target_os = "linux")]
+    pub fn set_local_mute(&self, on: bool) {
+        self.update_settings(|s| s.local_mute = on);
+        let audio = lock(&self.audio_tx).clone();
+        if let Some(audio) = audio {
+            self.push_desired(&audio);
+        }
+        self.refresh_tray();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn local_mute_state(&self) -> LocalMuteState {
+        *lock(&self.local_mute_state)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn set_local_mute_state(&self, state: LocalMuteState) {
+        *lock(&self.local_mute_state) = state;
+        self.repaint();
+    }
+
+    /// Tells the engine what to do now: the latest session status plus the settings it depends
+    /// on. Serialized and deduplicated, so the last message always reflects the latest state.
+    fn push_desired(&self, audio: &AudioSender) {
+        let mut last = lock(&self.last_desired);
+        let desired = {
+            let s = lock(&self.status);
+            Desired {
+                connected: s.state == ConnState::Connected,
+                pc_audio: s.pc_audio_enabled,
+                mic_active: s.mic.active,
+                #[cfg(target_os = "linux")]
+                local_mute: self.settings().local_mute,
+            }
+        };
+        if *last != Some(desired) {
+            tracing::info!("session: {desired:?}");
+            let _ = audio.send(AudioMsg::Desired(desired));
+            *last = Some(desired);
         }
     }
 
@@ -248,13 +359,13 @@ impl Shared {
         if on {
             match &d.cable_capture_id {
                 Some(_) if d.default_capture_is_cable => {}
-                Some(id) => self.switch_default_device(id.clone(), "recording"),
+                Some(id) => self.switch_default_device(id.clone(), DefaultKind::Recording),
                 None => tracing::warn!("cannot make the virtual mic the default recording device: no VB-CABLE"),
             }
         } else if d.default_capture_is_cable {
             let remembered = self.settings().last_default_capture;
             match d.capture_restore_candidate(remembered.as_deref()) {
-                Some(target) => self.switch_default_device(target.id.clone(), "recording"),
+                Some(target) => self.switch_default_device(target.id.clone(), DefaultKind::Recording),
                 None => tracing::warn!("the virtual mic is the default recording device and there is nothing to restore"),
             }
         }
@@ -293,20 +404,32 @@ impl Shared {
         self.request_phone(PhoneRequest::Volume(level.min(MAX_LEVEL)));
     }
 
-    fn request_phone(&self, req: PhoneRequest) {
+    /// `false` without a connected phone.
+    pub fn request_phone(&self, req: PhoneRequest) -> bool {
         let mut sent = false;
         self.with_server(|s| sent = s.request_phone(req));
         if !sent {
             tracing::info!("phone request {req:?} dropped: no phone connected");
         }
+        sent
     }
 
-    /// Applies a remote-control request from the phone; results flow back through `Status`.
-    pub fn apply_request(&'static self, req: PcRequest) {
+    /// Hands a command to the PC's media session; `false` while the service is off.
+    pub fn send_media(&self, command: MediaCommand) -> bool {
+        let sender = lock(&self.media_tx);
+        if let Some(sender) = sender.as_ref() {
+            sender.send(command);
+        }
+        sender.is_some()
+    }
+
+    /// Changes one setting of this PC: requests of the phone and of a UI take the same path. Results flow back
+    /// through `Status` and the settings.
+    pub fn apply_request(&'static self, req: PcRequest) -> anyhow::Result<()> {
         match req {
             PcRequest::Media(_) => {}
-            PcRequest::Volume(_) => tracing::debug!("phone request: {req:?}"),
-            _ => tracing::info!("phone request: {req:?}"),
+            PcRequest::Volume(_) => tracing::debug!("control request: {req:?}"),
+            _ => tracing::info!("control request: {req:?}"),
         }
         match req {
             PcRequest::Audio(on) => self.set_pc_audio(on),
@@ -315,19 +438,32 @@ impl Shared {
             PcRequest::Volume(level) => self.set_volume(level),
             PcRequest::Mute(muted) => self.set_mute(muted),
             PcRequest::Media(command) => {
-                if let Some(sender) = lock(&self.media_tx).as_ref() {
-                    sender.send(command);
-                }
+                self.send_media(command);
             }
+            PcRequest::Autostart(on) => self.set_autostart(on)?,
+            #[cfg(target_os = "linux")]
+            PcRequest::PhoneOnly(on) => self.set_local_mute(on),
+            #[cfg(windows)]
+            PcRequest::PhoneOnly(_) => anyhow::bail!("not supported on Windows"),
         }
+        Ok(())
     }
 
-    pub fn set_autostart(&self, on: bool) {
-        if let Err(e) = autostart::set(on) {
-            tracing::warn!("autostart update failed: {e:#}");
-            return;
-        }
+    pub fn set_autostart(&self, on: bool) -> anyhow::Result<()> {
+        autostart::set(on)?;
         self.update_settings(|s| s.autostart = on);
+        Ok(())
+    }
+
+    /// Keeps the connected phone to show it while it is away.
+    fn remember_phone(&self, status: &Status) {
+        let (ConnState::Connected, Some(id), Some(name)) = (status.state, &status.peer_id, &status.peer_name) else {
+            return;
+        };
+        let phone = LastPhone { id: id.clone(), name: name.clone() };
+        if self.settings().last_phone.as_ref() != Some(&phone) {
+            self.update_settings(|s| s.last_phone = Some(phone));
+        }
     }
 
     pub fn set_mic_demand(&self, demanded: bool) {
@@ -343,6 +479,9 @@ impl Shared {
         self.with_server(|s| s.set_mic_default(d.default_capture_is_cable));
         // Remember the user's own devices so a VB-CABLE default can be undone later.
         let render = d.default_render_id.as_ref().filter(|_| !d.default_is_cable);
+        // Our own silent output is never the user's device.
+        #[cfg(target_os = "linux")]
+        let render = render.filter(|_| !d.default_render_is_ours);
         let capture = d
             .default_capture_id
             .as_ref()
@@ -384,13 +523,13 @@ impl Shared {
 
     /// Makes `id` the default playback device again (undoes a VB-CABLE takeover).
     pub fn restore_default_render(&'static self, id: String) {
-        self.switch_default_device(id, "playback");
+        self.switch_default_device(id, DefaultKind::Playback);
     }
 
     /// Makes `id` the default device on the service supervisor, serialized with service shutdown.
-    fn switch_default_device(&'static self, id: String, what: &'static str) {
+    fn switch_default_device(&'static self, id: String, kind: DefaultKind) {
         let generation = self.service_generation.load(Ordering::SeqCst);
-        let _ = self.main_tx.send(MainCmd::DefaultDevice { generation, id, what });
+        let _ = self.main_tx.send(MainCmd::DefaultDevice { generation, id, kind });
     }
 
     #[cfg(windows)]
@@ -418,8 +557,10 @@ impl Shared {
         *lock(&self.window_state) = WindowState::Closed;
     }
 
-    /// Requests a repaint only while the window exists; costs nothing otherwise.
+    /// Something a UI shows has changed: repaints the window while it exists, and republishes on the UI socket.
     pub fn repaint(&self) {
+        #[cfg(target_os = "linux")]
+        self.notify_ui();
         if let Some(ctx) = lock(&self.ui_ctx).as_ref() {
             ctx.request_repaint();
         }
@@ -499,19 +640,14 @@ impl Shared {
         let mut status = server.status();
         let mut pairing = server.pairing();
         let mut requests = server.take_requests().expect("one request reader per service");
+        *lock(&self.last_desired) = None;
         let status_task = rt.spawn(async move {
-            let mut last = None;
             let mut mic_glitches = (0u64, 0u64);
             loop {
-                let (desired, connected, tip) = {
+                let (connected, tip) = {
                     let s = status.borrow_and_update();
                     *lock(&self.status) = s.clone();
                     let connected = s.state == ConnState::Connected;
-                    let desired = Desired {
-                        connected,
-                        pc_audio: s.pc_audio_enabled,
-                        mic_active: s.mic.active,
-                    };
                     let tip = match (&s.peer_name, connected) {
                         (Some(p), true) => format!("AudioBridge — Подключено: {p}"),
                         _ => "AudioBridge — Ожидание телефона".to_owned(),
@@ -530,13 +666,10 @@ impl Shared {
                         }
                         mic_glitches = glitches;
                     }
-                    (desired, connected, tip)
+                    (connected, tip)
                 };
-                if last != Some(desired) {
-                    tracing::info!("session: {desired:?}");
-                    let _ = audio.send(AudioMsg::Desired(desired));
-                    last = Some(desired);
-                }
+                self.remember_phone(&self.status());
+                self.push_desired(&audio);
                 self.update_tray(connected, tip);
                 self.repaint();
                 if status.changed().await.is_err() {

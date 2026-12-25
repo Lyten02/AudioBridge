@@ -2,6 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -9,6 +10,7 @@ use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
 use iroh::endpoint::{presets, BindOpts, QuicTransportConfig};
 use iroh::{Endpoint, RelayMode, SecretKey};
 
+use super::path::PreferLan;
 use super::{is_lan, is_tailscale, NetOptions};
 use crate::pairing::MAX_ADDRS;
 use crate::proto::{ALPN, DEFAULT_PORT};
@@ -46,10 +48,17 @@ pub(super) fn client_identity(dir: &Path) -> Result<SecretKey> {
     Ok(SecretKey::from_bytes(&load_or_create::<32>(dir, CLIENT_KEY_FILE)?))
 }
 
+/// Every ping wakes the phone's radio. iroh itself pings each path at least every 5 s, so a longer
+/// interval saves nothing.
+const KEEP_ALIVE: Duration = Duration::from_secs(5);
+/// Allows two lost pings. While media streams, `LinkWatch` notices a dead link sooner. The smaller
+/// value of the two sides applies.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+
 fn transport_config() -> Result<QuicTransportConfig> {
     Ok(QuicTransportConfig::builder()
-        .keep_alive_interval(Duration::from_secs(2))
-        .max_idle_timeout(Some(Duration::from_secs(8).try_into()?))
+        .keep_alive_interval(KEEP_ALIVE)
+        .max_idle_timeout(Some(IDLE_TIMEOUT.try_into()?))
         // Never queue stale audio: a few frames at most, newest wins.
         .datagram_send_buffer_size(16 * 1024)
         .datagram_receive_buffer_size(Some(64 * 1024))
@@ -59,7 +68,8 @@ fn transport_config() -> Result<QuicTransportConfig> {
 fn base_builder(opts: &NetOptions, key: SecretKey) -> Result<iroh::endpoint::Builder> {
     let builder = Endpoint::builder(presets::Minimal)
         .secret_key(key)
-        .transport_config(transport_config()?);
+        .transport_config(transport_config()?)
+        .path_selector(Arc::new(PreferLan));
     Ok(if opts.relay {
         builder.relay_mode(iroh::endpoint::default_relay_mode())
     } else {
