@@ -39,9 +39,9 @@
   --ease: cubic-bezier(.2, .8, .2, 1);
   --fast: .18s;
 
-  /* System bars. A shell whose WebView does not report them sets --shell-inset-* on <html>. */
-  --safe-top: max(env(safe-area-inset-top, 0px), var(--shell-inset-top, 0px));
-  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--shell-inset-bottom, 0px));
+  /* System bars. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
 }
