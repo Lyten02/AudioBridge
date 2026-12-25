@@ -17,8 +17,9 @@ env:
   CARGO_TERM_COLOR: always
 
 # Self-hosted jobs run on the netcup server's `audiobridge` runner, which already has the
-# toolchains (Rust + targets, JDK 17, Android SDK/NDK r30, cargo-ndk 4.x, cargo-xwin + LLVM, Flutter 3.50.4 in
-# FLUTTER_ROOT, set in the runner's .env).
+# toolchains (Rust + targets, JDK 17, Android SDK/NDK r30, cargo-ndk 4.x, cargo-xwin + LLVM).
+# Flutter comes from scripts/ci-flutter.sh. Its Linux window needs clang and the GTK 3 headers, which the runner
+# does not have, so that one job is GitHub-hosted.
 # The Linux desktop job also needs the PipeWire 1.x SDK (headers, pkg-config, libclang); on the
 # runner it is unpacked without root under ~/opt/pipewire-sdk and enabled by its env.sh.
 # Fork PRs are never executed there. CARGO_BUILD_JOBS=2 leaves half of its 4 cores free.
@@ -59,8 +60,35 @@ jobs:
           path: target/x86_64-pc-windows-msvc/release/AudioBridge.exe
           if-no-files-found: error
 
+  linux-ui:
+    name: Flutter checks + Linux window
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/audiobridge-flutter
+            ~/.pub-cache
+          key: flutter-${{ runner.os }}-${{ hashFiles('scripts/ci-flutter.sh', 'app/pubspec.lock') }}
+      - name: Flutter SDK
+        run: scripts/ci-flutter.sh
+      - name: GTK build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang cmake ninja-build pkg-config libgtk-3-dev
+      - name: Analyze + tests
+        run: cd app && flutter analyze && flutter test
+      - name: Build
+        # tar keeps the executable bit, which artifacts drop
+        run: cd app && flutter build linux --release && tar -C build/linux/x64/release -cf ../linux-ui.tar bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-ui
+          path: linux-ui.tar
+          if-no-files-found: error
+
   linux:
     name: Linux desktop (PipeWire)
+    needs: linux-ui
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, audiobridge]
     env:
@@ -71,10 +99,14 @@ jobs:
         run: if [ -f "$HOME/opt/pipewire-sdk/env.sh" ]; then . "$HOME/opt/pipewire-sdk/env.sh"; fi && cargo clippy -p audiobridge-desktop --all-targets -- -D warnings
       - name: Tests
         run: if [ -f "$HOME/opt/pipewire-sdk/env.sh" ]; then . "$HOME/opt/pipewire-sdk/env.sh"; fi && cargo test -p audiobridge-desktop
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-ui
       - name: Build + package (tar.gz, pacman)
         run: |
           if [ -f "$HOME/opt/pipewire-sdk/env.sh" ]; then . "$HOME/opt/pipewire-sdk/env.sh"; fi
           cargo build -p audiobridge-desktop --release
+          mkdir -p app/build/linux/x64/release && tar -C app/build/linux/x64/release -xf linux-ui.tar
           scripts/package-linux.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -90,8 +122,11 @@ jobs:
       CARGO_BUILD_JOBS: 2
     steps:
       - uses: actions/checkout@v4
-      - name: Flutter analyze + tests
-        run: cd app && "$FLUTTER_ROOT/bin/flutter" analyze && "$FLUTTER_ROOT/bin/flutter" test
+      - name: Flutter SDK
+        run: scripts/ci-flutter.sh
+      - name: Dart packages
+        # Gradle alone does not fetch them
+        run: cd app && flutter pub get
       - name: Assemble + unit tests
         if: github.event_name == 'pull_request'
         run: cd android && bash ./gradlew :app:assembleDebug :app:testDebugUnitTest

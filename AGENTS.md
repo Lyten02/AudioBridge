@@ -57,7 +57,7 @@ cargo ndk -t arm64-v8a --platform 26 clippy -p audiobridge-android --all-targets
 - **Linux desktop:** needs the PipeWire dev files (`pkg-config libpipewire-0.3`) and libclang for bindgen. On the netcup runner they are unpacked without root under `~/opt/pipewire-sdk`; `. ~/opt/pipewire-sdk/env.sh` first (it also provides a headless `pipewire`/`wireplumber`/`pw-*`/`wpctl` for smoke tests).
   ```sh
   cargo clippy -p audiobridge-desktop --all-targets -- -D warnings && cargo test -p audiobridge-desktop
-  cargo build -p audiobridge-desktop --release && scripts/package-linux.sh   # target/dist
+  cargo build -p audiobridge-desktop --release && (cd app && flutter build linux --release) && scripts/package-linux.sh   # target/dist
   ```
 - Debug-only isolation: `AUDIOBRIDGE_DEV_DIR=<absolute temp directory>` gives a separate identity, logs and instance mutex/events; seed `settings.json` with `"autostart": false` before testing beside the installed app. Release builds ignore this variable.
 - **Flutter UI** (from `app/`, Flutter 3.50.4):
@@ -66,7 +66,7 @@ cargo ndk -t arm64-v8a --platform 26 clippy -p audiobridge-android --all-targets
   flutter build linux --release                    # build/linux/x64/release/bundle: ship the whole directory
   build/linux/x64/release/bundle/audiobridge-ui --fake state-pc-phone   # a sample of docs/ui-contract, no service needed
   ```
-- **APK:** needs the Flutter SDK (`flutter.sdk` in `android/local.properties` or `FLUTTER_ROOT`). Run Gradle from inside `android/` (PowerShell: `Set-Location android; .\gradlew.bat :app:assembleDebug`). It runs `buildRustLib` (cargo-ndk) automatically; add `-PskipRust` to reuse the `.so` already in `jniLibs`. Also: `:app:testDebugUnitTest`, `:app:lintDebug`.
+- **APK:** needs the Flutter SDK (`flutter.sdk` in `android/local.properties` or `FLUTTER_ROOT`) and `flutter pub get` in `app/` once. Run Gradle from inside `android/` (PowerShell: `Set-Location android; .\gradlew.bat :app:assembleDebug`). It runs `buildRustLib` (cargo-ndk) automatically; add `-PskipRust` to reuse the `.so` already in `jniLibs`. Also: `:app:testDebugUnitTest`, `:app:lintDebug`.
 - **Manual E2E without a phone or PC:**
   - Phone emulator against a running PC app: `cargo run -p audiobridge-core --example probe -- <pairing-uri> [--seconds N] [--mic-sine HZ] [--local]`.
   - Fake PC: `cargo run -p audiobridge-core --example local_server -- [--seconds N] [--sine HZ] [--local] [--mic-demand]` (prints `PAIRING_URI=`).
@@ -104,7 +104,7 @@ cargo ndk -t arm64-v8a --platform 26 clippy -p audiobridge-android --all-targets
   - the dev profile is disk-saving (`line-tables-only`, no incremental);
   - release uses thin LTO and strip.
 - `crates/core/src/{proto,pairing}.rs`: the wire format. Bump `PROTOCOL_VERSION` / the pairing version on incompatible changes.
-- `crates/desktop/src/main.rs`: CLI flags `--background`, `--print-pairing`, `--no-install` (Windows), `--quit` (Linux: asks the running instance to exit, used by `install.sh`). Windows release builds self-install to `%LOCALAPPDATA%\Programs\AudioBridge\AudioBridge.exe`; debug builds run in place. Linux is installed by the package (`/usr/bin/audiobridge`) or `install.sh` (`~/.local/bin/audiobridge`).
+- `crates/desktop/src/main.rs`: CLI flags `--background`, `--print-pairing`, `--no-install` (Windows), `--quit` (Linux: asks the running instance to exit, used by `install.sh`). Windows release builds self-install to `%LOCALAPPDATA%\Programs\AudioBridge\AudioBridge.exe`; debug builds run in place. Linux is installed by the package (`/usr/bin/audiobridge`) or `install.sh` (`~/.local/bin/audiobridge`). The Flutter window goes to `/usr/lib/audiobridge/ui` or `~/.local/lib/audiobridge/ui` as a whole directory, with a link `audiobridge-ui` beside the service.
 - `android/app/build.gradle.kts`: `buildRustLib` task, compile/target SDK 35, minSdk 26, arm64-v8a only.
 - `android/app/src/main/AndroidManifest.xml`:
   - FGS types `connectedDevice|microphone`;

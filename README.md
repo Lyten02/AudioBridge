@@ -89,6 +89,7 @@ Linux desktop app (needs the PipeWire development files, e.g. `pipewire` on Arch
 
 ```sh
 cargo build -p audiobridge-desktop --release         # target/release/AudioBridge
+(cd app && flutter build linux --release)           # the window; needs Flutter 3.50.4 and the GTK 3 headers
 scripts/package-linux.sh                             # target/dist: .tar.gz with install.sh, pacman package
 ```
 
