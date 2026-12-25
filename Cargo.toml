@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/core", "crates/ui-contract", "crates/opus-sys", "crates/desktop", "crates/android-native"]
+# The window has its own lock file and dependencies (WebKitGTK).
+exclude = ["ui/src-tauri"]
 
 [workspace.package]
 version = "0.5.0"
