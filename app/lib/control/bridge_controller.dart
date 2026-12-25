@@ -59,10 +59,6 @@ class BridgeController extends ChangeNotifier {
   UiState? _state;
   UiState? get state => _state;
 
-  /// Level of the PC sound, 0.0–1.0; changes up to 20 times per second without notifying [BridgeController] itself.
-  ValueListenable<double> get pcAudioLevel => _pcAudioLevel;
-  final _pcAudioLevel = ValueNotifier<double>(0);
-
   void _onEvent(LinkEvent event) {
     switch (event) {
       case LinkUp():
@@ -101,7 +97,6 @@ class BridgeController extends ChangeNotifier {
   }
 
   void _onState(UiState next) {
-    _pcAudioLevel.value = next.pcAudio.level;
     final previous = _state;
     _state = next;
     if (_status == ServiceStatus.ready && previous != null && next.sameExceptLevels(previous)) return;
@@ -113,7 +108,6 @@ class BridgeController extends ChangeNotifier {
     if (_status == status && _state == state) return;
     _status = status;
     _state = state;
-    if (state == null) _pcAudioLevel.value = 0;
     notifyListeners();
   }
 
@@ -155,7 +149,6 @@ class BridgeController extends ChangeNotifier {
     unawaited(_subscription.cancel());
     unawaited(_link.close());
     _failPending();
-    _pcAudioLevel.dispose();
     super.dispose();
   }
 }

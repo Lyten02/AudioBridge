@@ -13,8 +13,9 @@ namespace {
 // GApplication id, which must contain a dot.
 constexpr char kWindowClass[] = "audiobridge";
 constexpr char kTitle[] = "AudioBridge";
-constexpr int kDefaultWidth = 480;
-constexpr int kDefaultHeight = 800;
+// Everything fits without scrolling, the taps of a single earbud included.
+constexpr int kDefaultWidth = 728;
+constexpr int kDefaultHeight = 592;
 }  // namespace
 
 struct _MyApplication {

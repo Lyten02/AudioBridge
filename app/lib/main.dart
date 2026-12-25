@@ -10,7 +10,9 @@ import 'link/android_link.dart';
 import 'link/fake_link.dart';
 import 'link/linux_socket_link.dart';
 import 'link/service_link.dart';
-import 'screen/home_screen.dart';
+import 'ui/actions.dart';
+import 'ui/home.dart';
+import 'ui/theme.dart';
 
 void main(List<String> args) {
   final ServiceLink link;
@@ -25,6 +27,7 @@ void main(List<String> args) {
     yield LicenseEntryWithLineBreaks(['Onest'], await rootBundle.loadString('assets/fonts/Onest-OFL.txt'));
     yield LicenseEntryWithLineBreaks(['Phosphor Icons'], await rootBundle.loadString('assets/icons/LICENSE'));
   });
+  if (Platform.isAndroid) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   runApp(AudioBridgeApp(BridgeController(link)));
 }
 
@@ -38,17 +41,22 @@ class AudioBridgeApp extends StatelessWidget {
 
   final BridgeController controller;
 
-  static ThemeData _theme(Brightness brightness) => ThemeData(
-    fontFamily: 'Onest',
-    colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF3D2BD6), brightness: brightness),
-  );
-
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'AudioBridge',
     debugShowCheckedModeBanner: false,
-    theme: _theme(Brightness.light),
-    darkTheme: _theme(Brightness.dark),
-    home: HomeScreen(controller),
+    scaffoldMessengerKey: messengerKey,
+    theme: appTheme(),
+    builder: (context, navigator) => AnnotatedRegion(
+      value: const SystemUiOverlayStyle(
+        statusBarColor: Color(0x00000000),
+        statusBarIconBrightness: Brightness.light,
+        systemNavigationBarColor: Color(0x00000000),
+        systemNavigationBarIconBrightness: Brightness.light,
+        systemNavigationBarContrastEnforced: false,
+      ),
+      child: Scaffold(body: navigator),
+    ),
+    home: Home(controller),
   );
 }
