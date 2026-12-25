@@ -6,13 +6,17 @@
 #include "flutter/generated_plugin_registrant.h"
 
 // The AudioBridge window. One instance per session: a second launch is handed over D-Bus to the running one, which
-// raises its window. `--fake` (developer samples) runs beside the real window as an independent instance.
+// raises its window (`--pair`: with the pairing code). `--fake` (developer samples) runs beside the real window as an independent instance.
 
 namespace {
 // Wayland app id and X11 window class: window rules and the desktop file of AudioBridge match it. Not the
 // GApplication id, which must contain a dot.
 constexpr char kWindowClass[] = "audiobridge";
 constexpr char kTitle[] = "AudioBridge";
+// Command line argument, application action and method of the Dart side (lib/ui/pairing_requests.dart).
+constexpr char kPairArgument[] = "--pair";
+constexpr char kPair[] = "pair";
+constexpr char kWindowChannel[] = "audiobridge/window";
 // Everything fits without scrolling, the taps of a single earbud included.
 constexpr int kDefaultWidth = 728;
 constexpr int kDefaultHeight = 592;
@@ -21,6 +25,7 @@ constexpr int kDefaultHeight = 592;
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  FlMethodChannel* window_channel;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -78,7 +83,20 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  self->window_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)), kWindowChannel,
+      FL_METHOD_CODEC(codec));
+
   gtk_widget_grab_focus(GTK_WIDGET(view));
+}
+
+// A later `--pair`, handed over by its process: raises the window and shows the code in it.
+static void pair_cb(GSimpleAction* action, GVariant* parameter, gpointer data) {
+  MyApplication* self = MY_APPLICATION(data);
+  g_application_activate(G_APPLICATION(self));
+  fl_method_channel_invoke_method(self->window_channel, kPair, nullptr, nullptr,
+                                  nullptr, nullptr);
 }
 
 // Implements GApplication::local_command_line.
@@ -89,7 +107,9 @@ static gboolean my_application_local_command_line(GApplication* application,
   // Strip out the first argument as it is the binary name.
   self->dart_entrypoint_arguments = g_strdupv(*arguments + 1);
 
-  if (self->dart_entrypoint_arguments[0] != nullptr) {
+  const gboolean pair =
+      g_strcmp0(self->dart_entrypoint_arguments[0], kPairArgument) == 0;
+  if (self->dart_entrypoint_arguments[0] != nullptr && !pair) {
     g_application_set_flags(application, G_APPLICATION_NON_UNIQUE);
   }
 
@@ -100,7 +120,11 @@ static gboolean my_application_local_command_line(GApplication* application,
     return TRUE;
   }
 
-  g_application_activate(application);
+  if (pair && g_application_get_is_remote(application)) {
+    g_action_group_activate_action(G_ACTION_GROUP(application), kPair, nullptr);
+  } else {
+    g_application_activate(application);
+  }
   *exit_status = 0;
 
   return TRUE;
@@ -112,12 +136,17 @@ static void my_application_startup(GApplication* application) {
 
   // GTK is initialized here and has taken the program name as the class; X11 reads this, Wayland g_get_prgname().
   gdk_set_program_class(kWindowClass);
+
+  g_autoptr(GSimpleAction) pair = g_simple_action_new(kPair, nullptr);
+  g_signal_connect(pair, "activate", G_CALLBACK(pair_cb), application);
+  g_action_map_add_action(G_ACTION_MAP(application), G_ACTION(pair));
 }
 
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
+  g_clear_object(&self->window_channel);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
 

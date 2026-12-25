@@ -12,14 +12,17 @@ import 'link/linux_socket_link.dart';
 import 'link/service_link.dart';
 import 'ui/actions.dart';
 import 'ui/home.dart';
+import 'ui/pairing_requests.dart';
 import 'ui/theme.dart';
 
 void main(List<String> args) {
+  final LaunchOptions options;
   final ServiceLink link;
   try {
-    link = _openLink(LaunchOptions.parse(args));
+    options = LaunchOptions.parse(args);
+    link = _openLink(options);
   } on Exception catch (e) {
-    stderr.writeln('audiobridge-ui: $e\nusage: audiobridge-ui [--fake <sample|file.json>]');
+    stderr.writeln('audiobridge-ui: $e\nusage: audiobridge-ui [--pair | --fake <sample|file.json>]');
     exit(2);
   }
   WidgetsFlutterBinding.ensureInitialized();
@@ -28,7 +31,7 @@ void main(List<String> args) {
     yield LicenseEntryWithLineBreaks(['Phosphor Icons'], await rootBundle.loadString('assets/icons/LICENSE'));
   });
   if (Platform.isAndroid) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  runApp(AudioBridgeApp(BridgeController(link)));
+  runApp(AudioBridgeApp(BridgeController(link), pair: options.pair));
 }
 
 ServiceLink _openLink(LaunchOptions options) {
@@ -37,9 +40,10 @@ ServiceLink _openLink(LaunchOptions options) {
 }
 
 class AudioBridgeApp extends StatelessWidget {
-  const AudioBridgeApp(this.controller, {super.key});
+  const AudioBridgeApp(this.controller, {this.pair = false, super.key});
 
   final BridgeController controller;
+  final bool pair;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -57,6 +61,6 @@ class AudioBridgeApp extends StatelessWidget {
       ),
       child: Scaffold(body: navigator),
     ),
-    home: Home(controller),
+    home: PairingRequests(controller, atStart: pair, child: Home(controller)),
   );
 }
