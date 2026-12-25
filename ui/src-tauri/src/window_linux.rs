@@ -26,6 +26,7 @@ const BACKGROUND: Color = Color(0x10, 0x13, 0x14, 0xff);
 
 /// Does not return when a running window has taken this launch over.
 pub fn configure(builder: Builder<Wry>, options: &LaunchOptions) -> Builder<Wry> {
+    avoid_nvidia_buffers();
     glib::set_prgname(Some(WINDOW_CLASS));
     let instance = options.fake.is_none().then(|| glib::thread_guard::ThreadGuard::new(claim(options.pair)));
     builder.setup(move |app| {
@@ -37,6 +38,17 @@ pub fn configure(builder: Builder<Wry>, options: &LaunchOptions) -> Builder<Wry>
         }
         Ok(())
     })
+}
+
+/// WebKitGTK hands frames over in GPU buffers (DMABUF). With NVIDIA's driver on Wayland the compositor then ends the
+/// window after its first frame ("Error 71", bugs.webkit.org/show_bug.cgi?id=324551, fixed in 2.54.3), and crashes in
+/// the driver itself are reported beyond that. Painted on the CPU this small window costs no more there and takes less
+/// memory. Elsewhere the default stays, and so does a value set by the user. Must run before any thread starts.
+fn avoid_nvidia_buffers() {
+    const DISABLE: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
+    if std::env::var_os(DISABLE).is_none() && std::path::Path::new("/proc/driver/nvidia/version").exists() {
+        std::env::set_var(DISABLE, "1");
+    }
 }
 
 /// Becomes the one instance, or passes the launch to it and ends the process. Without a session bus every launch

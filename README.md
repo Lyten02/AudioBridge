@@ -75,7 +75,7 @@ On Linux, PipeWire takes the place of WASAPI and VB-CABLE: AudioBridge captures 
 
 - A shared Rust core (`crates/core`) does networking, Opus encoding and the receive path. The receive path is a small NetEQ-style jitter buffer: an adaptive delay target, packet-loss concealment and clock-drift compensation.
 - `crates/desktop` is the PC tray app (egui; WASAPI on Windows, PipeWire on Linux).
-- `crates/android-native` is the JNI library (AAudio); `android/` is the Kotlin app with a foreground service.
+- `crates/android-native` is the JNI library (AAudio); `ui/src-tauri/gen/android/` is the Kotlin app with a foreground service.
 - `ui/` is the window for Linux and the screen for Android (React in a Tauri shell); it talks to the service only through `docs/UI-CONTRACT.md`.
 
 See [AGENTS.md](AGENTS.md) for the detailed developer guide.
@@ -85,7 +85,7 @@ See [AGENTS.md](AGENTS.md) for the detailed developer guide.
 ```powershell
 cargo test -p audiobridge-core
 cargo build -p audiobridge-desktop --release         # target\release\AudioBridge.exe
-cd android; .\gradlew.bat :app:assembleDebug         # needs Android SDK, NDK r30 and cargo-ndk 4.x
+cd ui; npm ci; npm run tauri android build -- --apk --debug --target aarch64   # needs Node.js ≥ 22, Android SDK, NDK r30 (NDK_HOME) and cargo-ndk 4.x
 ```
 
 Linux desktop app (needs the PipeWire development files, e.g. `pipewire` on Arch or `libpipewire-0.3-dev` on Debian/Ubuntu, plus `clang` for bindgen):

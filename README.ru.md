@@ -69,7 +69,7 @@ AudioBridge передаёт весь звук компьютера на Android
 ```powershell
 cargo test -p audiobridge-core
 cargo build -p audiobridge-desktop --release         # target\release\AudioBridge.exe
-cd android; .\gradlew.bat :app:assembleDebug         # нужны Android SDK, NDK r30 и cargo-ndk 4.x
+cd ui; npm ci; npm run tauri android build -- --apk --debug --target aarch64   # нужны Node.js ≥ 22, Android SDK, NDK r30 (NDK_HOME) и cargo-ndk 4.x
 ```
 
 Linux (нужны файлы разработки PipeWire: пакет `pipewire` в Arch или `libpipewire-0.3-dev` в Debian/Ubuntu, и `clang` для bindgen):

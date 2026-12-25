@@ -1,6 +1,6 @@
 # AudioBridge UI contract v1
 
-One JSON state and one JSON command format for every UI: Flutter (Linux, Android), the Omarchy QML panel, the CLI.
+One JSON state and one JSON command format for every UI: the web screen in `ui/` (Linux, Android), the Omarchy QML panel, the CLI.
 Types and validation: `crates/ui-contract`. Golden samples: [`ui-contract/*.json`](ui-contract/), read and written by its
 tests; every UI should parse them in its own tests too.
 
@@ -11,11 +11,10 @@ tests; every UI should parse them in its own tests too.
   change, coalesced to at most 20/s (`streams.pcAudio.level` moves only while something is audible). Many clients. A
   client that does not read is dropped and may reconnect; it never blocks audio. A development instance
   (`AUDIOBRIDGE_DEV_DIR`) listens on `<dev dir>/ui.sock` instead.
-- **Android:** MethodChannel `audiobridge/ui`, method `send(String json)`; EventChannel `audiobridge/ui/state` (strings,
-  the same objects, including answers to requests). `UiBridge.kt` is the other end: the activity that owns the Flutter
-  engine creates it with the event sink, calls `attach()` on listen, `detach()` on cancel and `send(json)` for a
-  request; `MainActivity` implements its `UiHost`. Same `hello`, `state` and 20/s limit as on Linux; the level moves
-  about 10 times a second.
+- **Android:** the Tauri plugin `UiPlugin.kt` inside the app: `open` takes a channel for the lines (the same objects,
+  including answers to requests), `send` one request. `UiBridge.kt` is the other end; `MainActivity` implements its
+  `UiHost`. Lines flow only while the screen is visible; back on the screen `hello` and `state` come at once. Same
+  20/s limit as on Linux; the level moves about 10 times a second.
 - **CLI:** `audiobridge ctl state | watch | send '<json>' | set <pc|phone> <key> <value>`. Exit codes: 0 ok, 1 error,
   3 service not running. `set` takes the value as JSON (`40`, `true`, `'{"enabled":…}'`).
 - **Windows:** none yet, the built-in window is used.
