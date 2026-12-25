@@ -1,0 +1,29 @@
+name: audiobridge_ui
+description: AudioBridge window for Linux and Android. Talks to the service through docs/UI-CONTRACT.md.
+publish_to: none
+version: 0.5.0
+
+environment:
+  sdk: ^3.8.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_svg: ^2.0.0 # Phosphor icons
+  material_ui: ^1.14.0
+  qr: ^3.0.0 # pairing QR on the PC
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icons/
+    - assets/fonts/Onest-OFL.txt
+  fonts:
+    - family: Onest
+      fonts:
+        - asset: assets/fonts/Onest.ttf
