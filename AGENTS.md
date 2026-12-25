@@ -8,9 +8,9 @@ AudioBridge turns an Android phone into the "headphones and microphone" of one o
 Transport is iroh QUIC: LAN, hole-punched, relay fallback, and Tailscale IPs included in the pairing. Pairing is a single QR scan (`audiobridge://pair?d=<base64url>`). After that, both sides run in the background and autostart on boot. The phone can be paired with up to 8 PCs at once: audio from all of them is mixed, and the mic goes only to PCs whose apps are actually recording. All UI text is Russian; code, comments and logs are English. `README.md` / `README.ru.md` are the user-facing docs; this file is the developer doc. Public repo: `github.com/Lyten02/AudioBridge` (MIT); `main` is protected, changes go through PRs with the CI in `.github/workflows/ci.yml`.
 
 ## Architecture & Data Flow
-Full description (data-flow diagram, protocol v3 control, playout, desktop supervisor, the Linux PipeWire engine incl. «Только на телефоне», Android policy): [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Read it before touching audio, session, protocol or desktop audio code. Hard rules in short:
+Full description (data-flow diagram, protocol v4 control, playout, desktop supervisor, the Linux PipeWire engine incl. «Только на телефоне», Android policy): [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Read it before touching audio, session, protocol or desktop audio code. Hard rules in short:
 - **Real-time:** `push`, `fill`, `Playout::fill` and `Mixer::fill` never allocate, lock or block (`tests/rt_alloc.rs`). Core is platform-neutral: platforms only call `CaptureHandle::push` / `PlayoutHandle::fill` (48 kHz f32 interleaved).
-- **Control:** protocol v3 `ControlMsg` frames; core never applies remote requests, the apps do and report back through setters. `PROTOCOL_VERSION` changes only together with both apps.
+- **Control:** protocol v4 `ControlMsg` frames (v3 peers still work, `proto_v4.rs`); core never applies remote requests, the apps do and report back through setters. `PROTOCOL_VERSION` changes only together with both apps.
 - **Status:** `tokio::sync::watch` + `send_if_modified` (notify on change); don't add polling.
 - **Desktop:** `service.rs` owns the service lifetime; the Linux engine is one PipeWire main loop driven only by events. Local mute = `linux/audio/local_policy.rs` + `local_streams.rs` (pure, tested) + `local_out.rs` (shell): our own metadata echoes are never taken for the user's choice, and `audiobridge_out` is destroyed only after the restored default and the app links left it.
 - **Battery & network:** QUIC keep-alive 5 s / idle timeout 15 s, idle stats every 5 s, `PreferLan` path selector (`iroh` pinned to `1.3.0`), Android dormancy (`session/retry.rs`, `Hub::wake`, `LinkTracker.kt`, `WatchdogReceiver.kt`).
@@ -21,6 +21,7 @@ Full description (data-flow diagram, protocol v3 control, playout, desktop super
   - `pairing.rs`: QR payload.
   - `audio/`: `tx`, `rx` (packet queue), `playout` (jitter buffer + decode-on-demand), `mixer`, `codec`, `sim` (test traces).
   - `session/`: `server.rs`, `hub.rs`, `retry.rs` (redial schedule), `path.rs` (path choice), `net.rs` (endpoints, persisted keys, address ranking).
+- **UI contract:** [`docs/UI-CONTRACT.md`](docs/UI-CONTRACT.md) is the only interface for windows, panels and `audiobridge ctl`; types and samples in `crates/ui-contract`, served by `desktop/src/ui_api` and `android-native/src/ui_{state,command}.rs`. Change the doc, samples and types together, additively.
 - `crates/desktop/src/`: PC tray app. Top-level platform modules are Windows; `linux/` holds their Linux counterparts; `endpoints.rs`, `service.rs`, `shared.rs`, `settings.rs`, `ui.rs` and `icon.rs` are shared.
   - `audio/`: WASAPI loopback/render, devices, demand, `policy.rs` (IPolicyConfig default-device restore).
   - `ui.rs` (eframe), `tray.rs`, `selfinstall.rs`, `autostart.rs`, `instance.rs`, `cable_install.rs`.
@@ -28,7 +29,7 @@ Full description (data-flow diagram, protocol v3 control, playout, desktop super
   - The window uses the brand gradient (indigo `#5B4BFF` → teal `#19C3D0`, the same as the Android launcher icon) and draws its icons with the painter. It repaints on status changes; the only timer (`request_repaint_after`, 40 ms) drives the level bars while PC audio streams and the window is open. Child widgets placed at an absolute rect use `ui.new_child(..)`: `scope_builder` moves the parent cursor and makes later cards overlap.
   - Close destroys the window, not the service. `WindowState` coalesces show requests while creation is pending; tray UP/DBLCLK/UP must not enqueue multiple windows that open after successive closes. Status repaint never opens a window.
 - `crates/android-native/src/`
-  - Pure, host-testable: `status.rs` (statusJson v2 + `NotifyGate`), `controls.rs` (`controlPc` actions), `policy.rs`, `peers.rs`.
+  - Pure, host-testable: `ui_state.rs` + `ui_command.rs` (UI contract), `status.rs` (statusJson v2 + `NotifyGate`), `controls.rs` (`controlPc` actions), `policy.rs`, `peers.rs`.
   - `android/` (cfg android only): `jni_api.rs`, `engine.rs` (tokio + Hub manager), `controller.rs` (`ab-audio` thread), `aaudio.rs`, `listener.rs`, `logging.rs`.
 - `android/app/src/main/java/app/audiobridge/`
   - `NativeBridge.kt` / `StatusListener.kt`: the JNI surface.

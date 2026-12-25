@@ -12,7 +12,10 @@ tests; every UI should parse them in its own tests too.
   client that does not read is dropped and may reconnect; it never blocks audio. A development instance
   (`AUDIOBRIDGE_DEV_DIR`) listens on `<dev dir>/ui.sock` instead.
 - **Android:** MethodChannel `audiobridge/ui`, method `send(String json)`; EventChannel `audiobridge/ui/state` (strings,
-  the same objects, including answers to requests).
+  the same objects, including answers to requests). `UiBridge.kt` is the other end: the activity that owns the Flutter
+  engine creates it with the event sink, calls `attach()` on listen, `detach()` on cancel and `send(json)` for a
+  request; `MainActivity` implements its `UiHost`. Same `hello`, `state` and 20/s limit as on Linux; the level moves
+  about 10 times a second.
 - **CLI:** `audiobridge ctl state | watch | send '<json>' | set <pc|phone> <key> <value>`. Exit codes: 0 ok, 1 error,
   3 service not running. `set` takes the value as JSON (`40`, `true`, `'{"enabled":…}'`).
 - **Windows:** none yet, the built-in window is used.
@@ -74,6 +77,9 @@ Device:
   to play or no connection; `blocked` — the PC cannot capture its sound now.
 - `streams.mic`: `off` — switched off on either side; `waiting` — ready, no app records it; `blocked` — wanted but
   impossible, see `reason`. `phone_app`: Android does not let the app record right now (it must be opened once).
+  A PC cannot tell a missing permission from that and always says `phone_app`; the phone itself says `permission`.
+- `streams.mic.usedBy`: only on a PC, always empty on the phone. An app that records through a filter (for example noise
+  suppression) is not listed, the filter is.
 
 ## Settings
 
@@ -95,6 +101,8 @@ Same keys locally and remotely.
 | phone | `headset` | `{"enabled":bool,"single":bool,"double":A,"triple":A,"target":null or "<pc id>"}`, always whole |
 | phone | `micReady` | bool, read-only |
 
+`muted` of a phone is absent on a v3 link.
+
 `A` = `play_pause`, `next`, `previous`, `volume_up`, `volume_down`, `none`.
 
 ## UI → service
@@ -115,6 +123,9 @@ Same keys locally and remotely.
 next `state`. Errors: `offline` — the target is not connected; `unsupported` — no such command or key on this device
 (or the peer runs an older version); `invalid` — bad JSON, value or unknown target; `failed` — accepted but could not be
 carried out. Commands of the other kind of device answer `unsupported`.
+
+On the phone `mic` without the permission opens the system dialog and answers `ok`. `setup` with `autostart` opens the
+vendor's settings and counts the step as done, because Android does not tell whether it was switched on.
 
 ## Wire protocol (phone ↔ PC)
 
