@@ -70,6 +70,7 @@ export class VolumeControl {
     root.addEventListener('pointermove', (e) => this.onMove(e), { signal });
     root.addEventListener('pointerup', (e) => this.onUp(e), { signal });
     root.addEventListener('pointercancel', (e) => this.onCancel(e), { signal });
+    root.addEventListener('touchmove', (e) => this.onTouchMove(e), { signal, passive: false });
     root.addEventListener('click', (e) => this.onClick(e), { signal });
     root.addEventListener('wheel', (e) => this.onWheel(e), { signal, passive: false });
     this.slider.addEventListener('keydown', (e) => this.onKey(e), { signal });
@@ -134,6 +135,11 @@ export class VolumeControl {
       const { left, width } = this.root.getBoundingClientRect();
       this.jump(fraction(e.clientX, left, width) * 100);
     }
+  }
+
+  /** Otherwise the browser takes a quick drag for a fling of its own and ignores the next tap. */
+  private onTouchMove(e: TouchEvent): void {
+    if (this.press?.dragging && e.cancelable) e.preventDefault();
   }
 
   private onWheel(e: WheelEvent): void {

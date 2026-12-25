@@ -38,6 +38,7 @@ export class SheetMotion {
     panel.addEventListener('pointermove', (e) => this.onMove(e), { signal });
     panel.addEventListener('pointerup', (e) => this.onUp(e, true), { signal });
     panel.addEventListener('pointercancel', (e) => this.onUp(e, false), { signal });
+    panel.addEventListener('touchmove', (e) => this.onTouchMove(e), { signal, passive: false });
     body.addEventListener('scroll', () => this.shareTouches(), { signal, passive: true });
     this.resizing = new ResizeObserver(() => this.shareTouches());
     this.resizing.observe(body);
@@ -102,6 +103,11 @@ export class SheetMotion {
     if (!pulled) return;
     if (released && closesSheet(this.y, this.panel.offsetHeight, this.velocity.at(e.timeStamp))) this.onDismiss();
     else void this.glide(this.y, 0, FADE_MS);
+  }
+
+  /** Otherwise the browser takes a quick pull for a fling of its own and ignores the next tap. */
+  private onTouchMove(e: TouchEvent): void {
+    if (this.pull && this.pull.from !== null && e.cancelable) e.preventDefault();
   }
 
   /** Stops a running movement where it is. */
