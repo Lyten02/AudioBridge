@@ -36,7 +36,7 @@ extension MicLabel on MicStream {
     MicState.blocked => switch (reason) {
       MicBlock.phoneApp => 'Откройте AudioBridge на телефоне',
       MicBlock.permission => 'Нет разрешения на микрофон',
-      MicBlock.noCable => 'На ПК не установлен VB-CABLE',
+      MicBlock.noCable => 'На ПК нет виртуального микрофона',
       MicBlock.offline => 'Нет связи',
       null => 'Недоступен',
     },
