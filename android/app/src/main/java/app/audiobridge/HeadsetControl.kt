@@ -11,12 +11,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
-import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
-
-/** One handled headphone command, shown in the settings so the user can see what the phone receives. */
-data class MediaKeyLog(val group: KeyGroup?, val action: KeyAction, val pcName: String?, val atElapsedMs: Long)
 
 /**
  * Headphone buttons → the music on a PC, through a [MediaSession] owned by [BridgeService] (main thread only).
@@ -49,17 +45,17 @@ class HeadsetControl(private val context: Context, private val audio: AudioManag
             val action = MediaKeys.actionFor(event.keyCode, settings)
                 ?: return super.onMediaButtonEvent(mediaButtonIntent)
             if (MediaKeys.isPress(event.action, event.repeatCount)) {
-                perform(action, MediaKeys.groupOf(event.keyCode))
+                perform(action)
             }
             return true
         }
 
         // Transport controls (system media controls, Bluetooth "addressed player" play): literal, never remapped.
-        override fun onPlay() = perform(KeyAction.Pc(NativeBridge.MEDIA_PLAY), null)
-        override fun onPause() = perform(KeyAction.Pc(NativeBridge.MEDIA_PAUSE), null)
-        override fun onStop() = perform(KeyAction.Pc(NativeBridge.MEDIA_PAUSE), null)
-        override fun onSkipToNext() = perform(KeyAction.Pc(NativeBridge.MEDIA_NEXT), null)
-        override fun onSkipToPrevious() = perform(KeyAction.Pc(NativeBridge.MEDIA_PREVIOUS), null)
+        override fun onPlay() = perform(KeyAction.Pc(NativeBridge.MEDIA_PLAY))
+        override fun onPause() = perform(KeyAction.Pc(NativeBridge.MEDIA_PAUSE))
+        override fun onStop() = perform(KeyAction.Pc(NativeBridge.MEDIA_PAUSE))
+        override fun onSkipToNext() = perform(KeyAction.Pc(NativeBridge.MEDIA_NEXT))
+        override fun onSkipToPrevious() = perform(KeyAction.Pc(NativeBridge.MEDIA_PREVIOUS))
     }
 
     /** Re-resolves the target and updates (or creates/releases) the session. */
@@ -131,7 +127,7 @@ class HeadsetControl(private val context: Context, private val audio: AudioManag
         return s
     }
 
-    private fun perform(action: KeyAction, group: KeyGroup?) {
+    private fun perform(action: KeyAction) {
         val t = current
         when (action) {
             is KeyAction.Pc -> {
@@ -158,7 +154,6 @@ class HeadsetControl(private val context: Context, private val audio: AudioManag
             }
             KeyAction.Ignore -> Unit
         }
-        StatusHub.lastMediaKey.value = MediaKeyLog(group, action, t?.name, SystemClock.elapsedRealtime())
     }
 
     private fun keyEvent(intent: Intent): KeyEvent? =

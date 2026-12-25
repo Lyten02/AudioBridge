@@ -160,9 +160,6 @@ object StatusHub {
 
     /** The PC the headphone buttons control right now (null: none), resolved by the service. */
     val mediaTargetId = MutableStateFlow<String?>(null)
-
-    /** The last headphone command the service handled, for the settings screen. */
-    val lastMediaKey = MutableStateFlow<MediaKeyLog?>(null)
 }
 
 object Native {

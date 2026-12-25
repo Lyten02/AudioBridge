@@ -34,7 +34,12 @@ Full description (data-flow diagram, protocol v4 control, playout, desktop super
 - `android/app/src/main/java/app/audiobridge/`
   - `NativeBridge.kt` / `StatusListener.kt`: the JNI surface.
   - `BridgeService.kt`: the foreground service. `HeadsetControl.kt`: the media session for headphone buttons; `MediaKeys.kt`: its pure logic (key mapping, target choice), JVM-tested.
-  - `BootReceiver.kt`, `WatchdogReceiver.kt` / `WatchdogPolicy.kt`, `LinkTracker.kt`, `MicPromoteActivity.kt`, `AppState.kt` (prefs incl. headset settings, StatusHub), `BridgeStatus.kt` (statusJson parser, `PairedPc`), `ui/` (`HeadsetCard.kt`: headphone-button settings).
+  - `BootReceiver.kt`, `WatchdogReceiver.kt` / `WatchdogPolicy.kt`, `LinkTracker.kt`, `MicPromoteActivity.kt`, `AppState.kt` (prefs incl. headset settings, StatusHub), `BridgeStatus.kt` (statusJson parser, `PairedPc`).
+  - `MainActivity.kt` hosts the Flutter screen and carries out what needs an activity (`UiHost`: QR scan, permissions, setup steps, deep link); `UiChannel.kt` joins the Flutter channels to `UiBridge.kt`.
+- `app/`: the Flutter UI (`audiobridge_ui`), one screen code for Linux and Android; no business logic, only the contract.
+  - `lib/contract/`: the messages, strict about known fields, tolerant to new ones. `lib/link/`: transports (`linux_socket_link`, `android_link`, `fake_link`). `lib/control/`: state for widgets, request answers, throttled slider values. `lib/screen/`: a plain Material screen until the design lands.
+  - `linux/runner/`: the window (app id/class `audiobridge`, single instance). There is no `app/android`: `android/` applies Flutter's Gradle plugin and builds `app/` into the APK.
+  - `assets/`: the Onest font (OFL) and Phosphor icons (MIT), add icons with `tool/phosphor.sh`.
 - `docs/ARCHITECTURE.md`: the full architecture/data-flow reference and the manual hardware checks.
 - `scripts/install-desktop.ps1`: build plus self-install of the desktop app.
 - `scripts/package-linux.sh` + `packaging/linux/`: Linux release packaging (per-user `.tar.gz` with `install.sh`, pacman `.pkg.tar.zst`, launcher entry, icon).
@@ -55,7 +60,13 @@ cargo ndk -t arm64-v8a --platform 26 clippy -p audiobridge-android --all-targets
   cargo build -p audiobridge-desktop --release && scripts/package-linux.sh   # target/dist
   ```
 - Debug-only isolation: `AUDIOBRIDGE_DEV_DIR=<absolute temp directory>` gives a separate identity, logs and instance mutex/events; seed `settings.json` with `"autostart": false` before testing beside the installed app. Release builds ignore this variable.
-- **APK:** run Gradle from inside `android/` (PowerShell: `Set-Location android; .\gradlew.bat :app:assembleDebug`). It runs `buildRustLib` (cargo-ndk) automatically; add `-PskipRust` to reuse the `.so` already in `jniLibs`. Also: `:app:testDebugUnitTest`, `:app:lintDebug`.
+- **Flutter UI** (from `app/`, Flutter 3.50.4):
+  ```sh
+  flutter analyze && flutter test
+  flutter build linux --release                    # build/linux/x64/release/bundle: ship the whole directory
+  build/linux/x64/release/bundle/audiobridge-ui --fake state-pc-phone   # a sample of docs/ui-contract, no service needed
+  ```
+- **APK:** needs the Flutter SDK (`flutter.sdk` in `android/local.properties` or `FLUTTER_ROOT`). Run Gradle from inside `android/` (PowerShell: `Set-Location android; .\gradlew.bat :app:assembleDebug`). It runs `buildRustLib` (cargo-ndk) automatically; add `-PskipRust` to reuse the `.so` already in `jniLibs`. Also: `:app:testDebugUnitTest`, `:app:lintDebug`.
 - **Manual E2E without a phone or PC:**
   - Phone emulator against a running PC app: `cargo run -p audiobridge-core --example probe -- <pairing-uri> [--seconds N] [--mic-sine HZ] [--local]`.
   - Fake PC: `cargo run -p audiobridge-core --example local_server -- [--seconds N] [--sine HZ] [--local] [--mic-demand]` (prints `PAIRING_URI=`).
@@ -108,7 +119,7 @@ cargo ndk -t arm64-v8a --platform 26 clippy -p audiobridge-android --all-targets
   - Always pass `--platform 26` to cargo-ndk, because AAudio starts at API 26 (cargo-ndk 4 ignores `[package.metadata.ndk]` and defaults to API 21, which fails with `-laaudio`).
   - Use raw `ndk-sys` AAudio; API-28 setters are looked up with `dlsym`. Never enable the `ndk` crate's `api-level-28` feature: the library would fail to load on API 26/27.
   - Input preset `VoiceRecognition`, never `VoiceCommunication`, which forces Bluetooth SCO/HFP and ruins A2DP.
-- **Android build:** AGP 8.10.1, Kotlin 2.2.0, Gradle 8.11.1 wrapper, JDK 17 target. Compose versions are pinned explicitly (no BOM). `FAIL_ON_PROJECT_REPOS` means repositories are declared only in `settings.gradle.kts`.
+- **Android build:** AGP 9.3.1, Kotlin 2.4.20, Gradle 9.5.0 wrapper (the versions Flutter 3.50 is built for; older ones are refused), JDK 17 target. Repositories are declared only in `settings.gradle.kts`. An NDK other than r30: `-PndkVersion=<version>`.
 - **Android 14/15 FGS rules:**
   - Boot and background starts may use only `connectedDevice`.
   - The `microphone` type is added only from a visible activity or the notification action (a while-in-use exemption). It is then kept whenever RECORD_AUDIO is granted, independent of the user's mic switch, so a PC can switch the mic on remotely in the background. `setMicState(enabled, ready)` reports the switch and whether the type is held; capture needs both. After a reboot the phone reports `mic_ready = false` until the app or the notification action is opened once, and the PC UI says so.

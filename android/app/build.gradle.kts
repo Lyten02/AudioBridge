@@ -4,7 +4,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
+    // After the Android and Kotlin plugins: builds ../../app (Dart code, assets) into this APK.
+    id("dev.flutter.flutter-gradle-plugin")
 }
 
 // Release signing key: AUDIOBRIDGE_KEYSTORE_PROPS names a properties file with storeFile, storePassword,
@@ -16,6 +17,8 @@ val releaseKeystoreProps: Properties? = providers.environmentVariable("AUDIOBRID
 android {
     namespace = "app.audiobridge"
     compileSdk = 35
+    // Flutter's plugin asks for an NDK to strip its libraries: the one that builds the Rust library.
+    ndkVersion = providers.gradleProperty("ndkVersion").getOrElse("30.0.16248370")
 
     defaultConfig {
         applicationId = "app.audiobridge"
@@ -53,10 +56,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    buildFeatures {
-        compose = true
-    }
-
     testOptions {
         unitTests.isReturnDefaultValues = false
     }
@@ -68,15 +67,13 @@ kotlin {
     }
 }
 
+flutter {
+    source = "../../app"
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.16.0")
-    implementation("androidx.activity:activity-compose:1.10.1")
-    // play-services pulls fragment 1.1.0; the Activity Result API needs ≥ 1.3.0.
-    implementation("androidx.fragment:fragment:1.3.6")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
-    implementation("androidx.compose.ui:ui:1.8.3")
-    implementation("androidx.compose.foundation:foundation:1.8.3")
-    implementation("androidx.compose.material3:material3:1.3.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 
     testImplementation("junit:junit:4.13.2")
