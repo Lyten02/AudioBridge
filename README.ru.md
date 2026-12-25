@@ -76,7 +76,7 @@ Linux (нужны файлы разработки PipeWire: пакет `pipewire
 
 ```sh
 cargo build -p audiobridge-desktop --release         # target/release/AudioBridge
-(cd app && flutter build linux --release)           # окно; нужны Flutter 3.50.4 и файлы разработки GTK 3
+(cd ui && npm ci && npm run tauri build -- --no-bundle)   # окно; нужны Node.js ≥ 22 и webkit2gtk-4.1
 scripts/package-linux.sh                             # target/dist: .tar.gz с install.sh и пакет pacman
 ```
 

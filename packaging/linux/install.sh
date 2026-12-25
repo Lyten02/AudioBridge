@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Installs AudioBridge for the current user (no root): the service ~/.local/bin/audiobridge, its
-# window in ~/.local/lib/audiobridge/ui (linked as ~/.local/bin/audiobridge-ui), the launcher entry and the icon. `./install.sh --uninstall` removes them (settings and pairing in
-# ~/.config/audiobridge stay). Arch/Omarchy users can install the .pkg.tar.zst with pacman instead.
+# window ~/.local/bin/audiobridge-ui, the launcher entry and the icon. `./install.sh --uninstall` removes them
+# (settings and pairing in ~/.config/audiobridge stay). Arch/Omarchy users can install the .pkg.tar.zst with pacman
+# instead.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 bin="$HOME/.local/bin"
-lib="$HOME/.local/lib/audiobridge"
+# the Flutter window of 0.5.0 lived here, linked from $bin
+old_ui="$HOME/.local/lib/audiobridge"
 config="${XDG_CONFIG_HOME:-$HOME/.config}"
 
 stop_running() {
@@ -21,7 +23,7 @@ stop_running() {
 close_window() {
     local pid
     for pid in $(pgrep -u "$(id -u)" -x audiobridge-ui); do
-        if [ "$(readlink "/proc/$pid/exe")" = "$(readlink -f "$lib/ui/audiobridge-ui")" ]; then kill "$pid" || true; fi
+        if [ "$(readlink "/proc/$pid/exe")" = "$(readlink -f "$bin/audiobridge-ui")" ]; then kill "$pid" || true; fi
     done
 }
 
@@ -33,7 +35,7 @@ refresh_caches() {
 if [ "${1:-}" = "--uninstall" ]; then
     close_window
     stop_running
-    rm -rf "$lib"
+    rm -rf "$old_ui"
     rm -f "$bin/audiobridge" "$bin/audiobridge-ui" "$data/applications/audiobridge.desktop" \
         "$data/icons/hicolor/scalable/apps/audiobridge.svg" "$config/autostart/audiobridge.desktop"
     refresh_caches
@@ -45,24 +47,21 @@ missing=()
 # Consume the complete cache: grep -q can SIGPIPE ldconfig under pipefail.
 ldconfig -p 2>/dev/null | grep 'libpipewire-0\.3\.so\.0' >/dev/null || missing+=("pipewire (libpipewire-0.3.so.0)")
 command -v wpctl >/dev/null || missing+=("wireplumber (wpctl)")
-ldconfig -p 2>/dev/null | grep 'libgtk-3\.so\.0' >/dev/null || missing+=("gtk3 (libgtk-3.so.0)")
+ldconfig -p 2>/dev/null | grep 'libwebkit2gtk-4\.1\.so\.0' >/dev/null || missing+=("webkit2gtk-4.1 (libwebkit2gtk-4.1.so.0)")
 if [ ${#missing[@]} -gt 0 ]; then
     echo "Missing runtime dependencies: ${missing[*]}" >&2
-    echo "Arch/Omarchy: sudo pacman -S --needed pipewire wireplumber gtk3" >&2
+    echo "Arch/Omarchy: sudo pacman -S --needed pipewire wireplumber webkit2gtk-4.1" >&2
     exit 1
 fi
 
 close_window
 stop_running
-install -Dm755 "$here/audiobridge" "$bin/audiobridge.new"
-mv -f "$bin/audiobridge.new" "$bin/audiobridge"
-rm -rf "$lib/ui.new"
-mkdir -p "$lib"
-cp -r "$here/ui" "$lib/ui.new"
-rm -rf "$lib/ui"
-mv "$lib/ui.new" "$lib/ui"
-# -n: an old link to a directory is replaced, not followed
-ln -sfn "$lib/ui/audiobridge-ui" "$bin/audiobridge-ui"
+for program in audiobridge audiobridge-ui; do
+    install -Dm755 "$here/$program" "$bin/$program.new"
+    # replaces the link of 0.5.0 as well, does not follow it
+    mv -f "$bin/$program.new" "$bin/$program"
+done
+rm -rf "$old_ui"
 install -Dm644 "$here/audiobridge.svg" "$data/icons/hicolor/scalable/apps/audiobridge.svg"
 # absolute Exec: ~/.local/bin is not on PATH for every session manager
 mkdir -p "$data/applications"
