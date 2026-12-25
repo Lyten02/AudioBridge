@@ -319,6 +319,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "audiobridge-ui-contract"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

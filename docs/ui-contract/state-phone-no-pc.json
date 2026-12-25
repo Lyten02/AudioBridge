@@ -1,0 +1,21 @@
+{
+  "type": "state",
+  "service": true,
+  "self": {
+    "id": "", "name": "POCO F5", "kind": "phone", "os": "android", "app": "0.5.0",
+    "link": null,
+    "caps": ["mic", "volume", "mutedPcs", "headset"],
+    "settings": {
+      "mic": true, "volume": 60, "mutedPcs": [],
+      "headset": {"enabled": true, "single": false, "double": "play_pause", "triple": "next", "target": null},
+      "micReady": true
+    }
+  },
+  "peers": [],
+  "streams": {
+    "pcAudio": {"state": "idle", "level": 0.0},
+    "mic": {"state": "blocked", "reason": "offline", "usedBy": []}
+  },
+  "media": null,
+  "setup": []
+}

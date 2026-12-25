@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/opus-sys", "crates/desktop", "crates/android-native"]
+members = ["crates/core", "crates/ui-contract", "crates/opus-sys", "crates/desktop", "crates/android-native"]
 
 [workspace.package]
 version = "0.4.0"

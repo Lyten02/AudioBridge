@@ -1,0 +1,28 @@
+{
+  "type": "state",
+  "service": false,
+  "self": {
+    "id": "", "name": "POCO F5", "kind": "phone", "os": "android", "app": "0.5.0",
+    "link": null,
+    "caps": ["mic", "volume", "mutedPcs", "headset"],
+    "settings": {
+      "mic": true, "volume": 60, "mutedPcs": [],
+      "headset": {"enabled": true, "single": false, "double": "play_pause", "triple": "next", "target": null},
+      "micReady": false
+    }
+  },
+  "peers": [
+    {
+      "id": "7c1f0e6ad2b94c3f8e5a61d0b7f2934c5e8d1a06f3b2c7d9e4f50a1b6c8d2e3f", "name": "lyten-pc", "kind": "pc", "os": null, "app": null,
+      "link": {"state": "offline", "path": null, "pingMs": null, "bufferMs": null, "kbps": null},
+      "caps": [],
+      "settings": {}
+    }
+  ],
+  "streams": {
+    "pcAudio": {"state": "off", "level": 0.0},
+    "mic": {"state": "off", "reason": null, "usedBy": []}
+  },
+  "media": null,
+  "setup": ["notifications", "microphone", "battery", "autostart"]
+}

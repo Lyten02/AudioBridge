@@ -1,0 +1,10 @@
+[
+  {"type": "hello", "api": 1, "app": "0.5.0", "self": "pc"},
+  {"type": "hello", "api": 1, "app": "0.5.0", "self": "phone"},
+  {"type": "ok", "re": "7"},
+  {"type": "error", "re": "7", "code": "offline", "message": "the phone is not connected"},
+  {"type": "error", "re": "8", "code": "unsupported", "message": "unknown command"},
+  {"type": "error", "re": "9", "code": "invalid", "message": "volume: expected an integer 0..100"},
+  {"type": "error", "re": "10", "code": "failed", "message": "the change could not be saved"},
+  {"type": "pairing", "re": "11", "uri": "audiobridge://pair?example"}
+]
