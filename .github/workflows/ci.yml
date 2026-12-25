@@ -19,19 +19,25 @@ env:
 # Self-hosted jobs run on the netcup server's `audiobridge` runner, which already has the
 # toolchains (Rust + targets, JDK 17, Android SDK/NDK r30, cargo-ndk 4.x, cargo-xwin + LLVM).
 # The web screen (ui/) needs Node.js. Its Linux window also needs the WebKitGTK headers, which the runner does not
-# have, so that one job is GitHub-hosted.
+# have, so that one job is GitHub-hosted. So is the Rust job, which is required to merge.
 # The Linux desktop job also needs the PipeWire 1.x SDK (headers, pkg-config, libclang); on the
 # runner it is unpacked without root under ~/opt/pipewire-sdk and enabled by its env.sh.
 # Fork PRs are never executed there. CARGO_BUILD_JOBS=2 leaves half of its 4 cores free.
 jobs:
   rust:
     name: Rust (core + android)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, audiobridge]
-    env:
-      CARGO_BUILD_JOBS: 2
+    # required to merge into main, so it does not depend on the self-hosted runner
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk@4
       - name: Clippy (host)
         run: cargo clippy -p audiobridge-core -p audiobridge-android --all-targets -- -D warnings
       - name: Clippy (android arm64)
