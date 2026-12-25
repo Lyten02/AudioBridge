@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use audiobridge_core::audio::{CaptureHandle, PlayoutHandle};
 use audiobridge_core::pairing::PairingInfo;
 use audiobridge_core::session::{
-    ConnState, Hub, HubConfig, HubStatus, MediaCommand, NetOptions, PathKind, PcMedia, PcRequest, PhoneControls,
-    PhoneRequest, Playback, Server, ServerConfig, Status, Volume,
+    ConnState, HeadsetControls, Hub, HubConfig, HubStatus, MediaCommand, NetOptions, PathKind, PcExtra, PcMedia,
+    PcRequest, PhoneControls, PhoneExtra, PhoneRequest, Playback, Server, ServerConfig, Status, TapAction, Volume,
 };
 use tokio::sync::watch;
 
@@ -57,6 +57,7 @@ async fn start_server(dir: &std::path::Path, name: &str, opts: NetOptions) -> Se
         ServerConfig {
             data_dir: dir.to_path_buf(),
             pc_name: name.into(),
+            app_version: "1.2.3".into(),
         },
         opts,
     )
@@ -65,17 +66,27 @@ async fn start_server(dir: &std::path::Path, name: &str, opts: NetOptions) -> Se
 }
 
 async fn start_hub(dir: &std::path::Path, peers: Vec<PairingInfo>) -> Hub {
+    start_hub_with(dir, peers, NetOptions::local_only()).await
+}
+
+async fn start_hub_with(dir: &std::path::Path, peers: Vec<PairingInfo>, opts: NetOptions) -> Hub {
     let hub = Hub::start_with_options(
         HubConfig {
             data_dir: dir.to_path_buf(),
             device_name: "Test Phone".into(),
+            app_version: "4.5.6".into(),
         },
-        NetOptions::local_only(),
+        opts,
     )
     .await
     .expect("hub start");
     hub.set_peers(peers);
     hub
+}
+
+/// Networking of a release that knows only protocol v3.
+fn v3_only() -> NetOptions {
+    NetOptions { max_protocol: 3, ..NetOptions::local_only() }
 }
 
 fn pairing_of(server: &Server) -> PairingInfo {
@@ -633,7 +644,11 @@ async fn remote_control_in_both_directions() {
     // state reported before the phone connects arrives in the handshake
     server.set_volume(Some(Volume { level: 30, muted: false }));
     let hub = Hub::start_with_options(
-        HubConfig { data_dir: cdir.path().to_path_buf(), device_name: "Test Phone".into() },
+        HubConfig {
+            data_dir: cdir.path().to_path_buf(),
+            device_name: "Test Phone".into(),
+            app_version: "4.5.6".into(),
+        },
         NetOptions::local_only(),
     )
     .await
@@ -657,8 +672,8 @@ async fn remote_control_in_both_directions() {
     // PC -> phone: request reaches the hub; the app applies it and the result flows back
     assert!(server.request_phone(PhoneRequest::Mic(true)));
     assert!(server.request_phone(PhoneRequest::Volume(80)));
-    assert_eq!(next(&mut phone_requests).await, PhoneRequest::Mic(true));
-    assert_eq!(next(&mut phone_requests).await, PhoneRequest::Volume(80));
+    assert_eq!(next(&mut phone_requests).await, (id.clone(), PhoneRequest::Mic(true)));
+    assert_eq!(next(&mut phone_requests).await, (id.clone(), PhoneRequest::Volume(80)));
     phone = PhoneControls { mic: true, mic_ready: true, volume: Some(80) };
     hub.set_phone_controls(phone);
     let s = wait_for(&mut ss, Duration::from_secs(5), "phone mic on", |s| s.phone == Some(phone)).await;
@@ -685,6 +700,131 @@ async fn remote_control_in_both_directions() {
 
     hub.shutdown().await;
     wait_for(&mut ss, Duration::from_secs(10), "phone gone", |s| s.phone.is_none()).await;
+    server.shutdown().await;
+}
+
+/// v4 ↔ v4: the new controls are reported and requested both ways, and both sides introduce themselves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v4_controls_in_both_directions() {
+    init_logs();
+    let (sdir, cdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let server = start_server(sdir.path(), "TEST-PC", NetOptions::local_only()).await;
+    let mut pc_requests = server.take_requests().unwrap();
+    let extra = PcExtra { phone_only: Some(false), autostart: Some(true) };
+    server.set_extra(extra);
+    let pairing = pairing_of(&server);
+    let id = pairing.peer_id();
+    let hub = start_hub(cdir.path(), vec![pairing.clone()]).await;
+    let mut phone_requests = hub.take_requests().unwrap();
+    let (mut hs, mut ss) = (hub.status(), server.status());
+
+    let h = wait_for(&mut hs, Duration::from_secs(10), "PC extra", |h| {
+        peer(h, &id).is_some_and(|s| s.pc_extra == extra)
+    })
+    .await;
+    assert_eq!(peer(&h, &id).unwrap().peer_info.as_ref().unwrap().app_version, "1.2.3");
+    let s = wait_for(&mut ss, Duration::from_secs(5), "phone extra", |s| s.phone_extra.is_some()).await;
+    assert_eq!(s.phone_extra, Some(PhoneExtra::default()));
+    assert_eq!(s.peer_info.unwrap().app_version, "4.5.6");
+    assert_eq!(s.peer_id, Some(hub.id()));
+
+    // phone -> PC
+    assert!(hub.request_pc(&id, PcRequest::PhoneOnly(true)));
+    assert!(hub.request_pc(&id, PcRequest::Autostart(false)));
+    assert_eq!(next(&mut pc_requests).await, PcRequest::PhoneOnly(true));
+    assert_eq!(next(&mut pc_requests).await, PcRequest::Autostart(false));
+    let extra = PcExtra { phone_only: Some(true), autostart: Some(false) };
+    server.set_extra(extra);
+    wait_for(&mut hs, Duration::from_secs(5), "PC change", |h| peer(h, &id).unwrap().pc_extra == extra).await;
+
+    // PC -> phone; the mute is per PC: only the asking one is muted
+    let headset = HeadsetControls {
+        double: TapAction::Nothing,
+        target: Some(pairing.endpoint_id()),
+        ..HeadsetControls::default()
+    };
+    assert!(server.request_phone(PhoneRequest::Muted(true)));
+    assert!(server.request_phone(PhoneRequest::Headset(headset)));
+    assert_eq!(next(&mut phone_requests).await, (id.clone(), PhoneRequest::Muted(true)));
+    assert_eq!(next(&mut phone_requests).await, (id.clone(), PhoneRequest::Headset(headset)));
+    hub.set_muted(vec![id.clone()]);
+    hub.set_headset(headset);
+    let want = Some(PhoneExtra { muted: true, headset });
+    wait_for(&mut ss, Duration::from_secs(5), "phone change", |s| s.phone_extra == want).await;
+    hub.set_muted(vec!["another PC".into()]);
+    let want = Some(PhoneExtra { muted: false, headset });
+    wait_for(&mut ss, Duration::from_secs(5), "unmuted", |s| s.phone_extra == want).await;
+
+    hub.shutdown().await;
+    let s = wait_for(&mut ss, Duration::from_secs(10), "phone gone", |s| s.phone.is_none()).await;
+    assert!(s.phone_extra.is_none() && s.peer_id.is_none() && s.peer_info.is_none());
+    server.shutdown().await;
+}
+
+/// The old controls keep working on a v3 link and nothing of v4 leaks into it: a v3 peer drops the
+/// connection on an unknown message.
+async fn assert_v3_link(server: &Server, hub: &Hub, id: &str) {
+    let mut pc_requests = server.take_requests().unwrap();
+    let mut phone_requests = hub.take_requests().unwrap();
+    let (mut hs, mut ss) = (hub.status(), server.status());
+    wait_for(&mut hs, Duration::from_secs(10), "connected", |h| connected(h, id)).await;
+    wait_for(&mut ss, Duration::from_secs(5), "phone", |s| s.phone.is_some()).await;
+
+    server.set_extra(PcExtra { phone_only: Some(true), autostart: Some(true) });
+    hub.set_muted(vec![id.to_owned()]);
+    hub.set_headset(HeadsetControls { enabled: false, ..HeadsetControls::default() });
+    hub.request_pc(id, PcRequest::PhoneOnly(true));
+    server.request_phone(PhoneRequest::Muted(true));
+
+    assert!(hub.request_pc(id, PcRequest::Mute(true)));
+    assert!(server.request_phone(PhoneRequest::Volume(20)));
+    assert_eq!(next(&mut pc_requests).await, PcRequest::Mute(true), "the v4 request was not sent");
+    assert_eq!(next(&mut phone_requests).await, (id.to_owned(), PhoneRequest::Volume(20)));
+    server.set_volume(Some(Volume { level: 7, muted: true }));
+    let h = wait_for(&mut hs, Duration::from_secs(5), "volume report", |h| {
+        peer(h, id).is_some_and(|s| s.pc.volume.is_some_and(|v| v.level == 7))
+    })
+    .await;
+    let s = peer(&h, id).unwrap();
+    assert_eq!((s.state, s.pc_extra, &s.peer_info), (ConnState::Connected, PcExtra::default(), &None));
+    let s = server.status().borrow().clone();
+    assert_eq!((s.state, s.phone_extra, s.peer_info), (ConnState::Connected, None, None));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v4_pc_serves_a_v3_phone() {
+    init_logs();
+    let (sdir, cdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let server = start_server(sdir.path(), "TEST-PC", NetOptions::local_only()).await;
+    let pairing = pairing_of(&server);
+    let id = pairing.peer_id();
+    let hub = start_hub_with(cdir.path(), vec![pairing], v3_only()).await;
+    assert_v3_link(&server, &hub, &id).await;
+    hub.shutdown().await;
+    server.shutdown().await;
+}
+
+/// The fallback happens within one attempt (no error, no backoff), and a PC that comes back updated
+/// is spoken to in v4 again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v4_phone_falls_back_for_a_v3_pc_until_it_is_updated() {
+    init_logs();
+    let (sdir, cdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let server = start_server(sdir.path(), "TEST-PC", v3_only()).await;
+    let pairing = pairing_of(&server);
+    let id = pairing.peer_id();
+    let hub = start_hub(cdir.path(), vec![pairing]).await;
+    assert_v3_link(&server, &hub, &id).await;
+    assert_eq!(peer(&hub.status().borrow(), &id).unwrap().last_error, None);
+
+    let port = std::fs::read_to_string(sdir.path().join("server.port")).unwrap().trim().parse().unwrap();
+    server.shutdown().await;
+    let updated = NetOptions { port: Some(port), ..NetOptions::local_only() };
+    let server = start_server(sdir.path(), "TEST-PC", updated).await;
+    let mut ss = server.status();
+    let s = wait_for(&mut ss, Duration::from_secs(30), "v4 link", |s| s.phone_extra.is_some()).await;
+    assert!(s.phone_extra.unwrap().muted, "the settings made on the v3 link are reported");
+    hub.shutdown().await;
     server.shutdown().await;
 }
 

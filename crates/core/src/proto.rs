@@ -2,6 +2,9 @@
 
 use anyhow::{bail, ensure, Context, Result};
 
+use crate::proto_v4::{put_headset, put_info, put_pc_extra, put_phone_extra};
+pub use crate::proto_v4::{HeadsetControls, Os, PcExtra, PeerInfo, PhoneExtra, TapAction};
+
 /// QUIC ALPN identifying the AudioBridge protocol.
 pub const ALPN: &[u8] = b"audiobridge/1";
 /// Sample rate used everywhere at the handle boundary and on the wire.
@@ -12,7 +15,13 @@ pub const FRAME_SAMPLES: usize = 480;
 pub const DEFAULT_PORT: u16 = 47130;
 /// Control protocol version carried in `Hello`. v2: remote control (state reports + requests).
 /// v3: media transport (phone → PC media commands, PC → phone now-playing state).
-pub const PROTOCOL_VERSION: u16 = 3;
+/// v4: peer info, more remote controls (`proto_v4.rs`).
+pub const PROTOCOL_VERSION: u16 = 4;
+/// Oldest version still served. A phone names the version in `Hello`; a PC that does not know it
+/// answers `Reject` and the phone tries this one.
+pub const MIN_PROTOCOL_VERSION: u16 = 3;
+/// Start of the `Reject` reason for an unknown version. v3 PCs send it too: never change it.
+pub(crate) const REJECT_VERSION: &str = "unsupported protocol version";
 
 /// Largest Opus payload sent or accepted. The encoder is capped to it (≈ 512 kbit/s per 10 ms
 /// frame, far above the configured bitrates), so jitter-buffer slots stay small.
@@ -178,6 +187,10 @@ pub enum PcRequest {
     Mute(bool),
     /// Media transport command for the PC's current media session (headphone buttons).
     Media(MediaCommand),
+    /// [`PcExtra::phone_only`] (v4).
+    PhoneOnly(bool),
+    /// Start the app with the system (v4).
+    Autostart(bool),
 }
 
 /// Media transport command, applied by the PC to its current media session.
@@ -253,6 +266,10 @@ pub struct PcMedia {
 pub enum PhoneRequest {
     Mic(bool),
     Volume(u8),
+    /// Mute the requesting PC on the phone (v4).
+    Muted(bool),
+    /// Replace the headphone-button settings (v4).
+    Headset(HeadsetControls),
 }
 
 /// Messages on the single bi-directional control stream (phone opens it).
@@ -286,6 +303,12 @@ pub enum ControlMsg {
     SetPhone(PhoneRequest),
     /// PC → phone: the PC's media session changed (v3).
     PcMedia(PcMedia),
+    /// Both ways, once after the handshake (v4).
+    Info(PeerInfo),
+    /// PC → phone: PC-side controls changed (v4).
+    PcExtra(PcExtra),
+    /// Phone → PC: phone-side controls changed (v4).
+    PhoneExtra(PhoneExtra),
 }
 
 const MAX_CONTROL_LEN: usize = 1024;
@@ -345,16 +368,22 @@ impl ControlMsg {
                     PcRequest::Volume(level) => (3, level.min(MAX_LEVEL)),
                     PcRequest::Mute(on) => (4, on as u8),
                     PcRequest::Media(cmd) => (5, cmd.code()),
+                    PcRequest::PhoneOnly(on) => (6, on as u8),
+                    PcRequest::Autostart(on) => (7, on as u8),
                 };
                 body.extend_from_slice(&[kind, value]);
             }
             ControlMsg::SetPhone(req) => {
                 body.push(8);
-                let (kind, value) = match *req {
-                    PhoneRequest::Mic(on) => (0, on as u8),
-                    PhoneRequest::Volume(level) => (1, level.min(MAX_LEVEL)),
-                };
-                body.extend_from_slice(&[kind, value]);
+                match req {
+                    PhoneRequest::Mic(on) => body.extend_from_slice(&[0, *on as u8]),
+                    PhoneRequest::Volume(level) => body.extend_from_slice(&[1, (*level).min(MAX_LEVEL)]),
+                    PhoneRequest::Muted(on) => body.extend_from_slice(&[2, *on as u8]),
+                    PhoneRequest::Headset(headset) => {
+                        body.push(3);
+                        put_headset(&mut body, headset);
+                    }
+                }
             }
             ControlMsg::PcMedia(media) => {
                 body.push(9);
@@ -363,6 +392,18 @@ impl ControlMsg {
                 put_str(&mut body, &media.title);
                 put_str(&mut body, &media.artist);
             }
+            ControlMsg::Info(info) => {
+                body.push(10);
+                put_info(&mut body, info);
+            }
+            ControlMsg::PcExtra(extra) => {
+                body.push(11);
+                put_pc_extra(&mut body, extra);
+            }
+            ControlMsg::PhoneExtra(extra) => {
+                body.push(12);
+                put_phone_extra(&mut body, extra);
+            }
         }
         let mut out = Vec::with_capacity(body.len() + 2);
         out.extend_from_slice(&(body.len() as u16).to_le_bytes());
@@ -370,8 +411,26 @@ impl ControlMsg {
         out
     }
 
-    /// Decodes one message body (without the length prefix).
-    pub fn decode(body: &[u8]) -> Result<ControlMsg> {
+    /// The oldest protocol version whose peers understand this message.
+    pub fn min_version(&self) -> u16 {
+        match self {
+            ControlMsg::Info(_)
+            | ControlMsg::PcExtra(_)
+            | ControlMsg::PhoneExtra(_)
+            | ControlMsg::SetPc(PcRequest::PhoneOnly(_) | PcRequest::Autostart(_))
+            | ControlMsg::SetPhone(PhoneRequest::Muted(_) | PhoneRequest::Headset(_)) => 4,
+            _ => MIN_PROTOCOL_VERSION,
+        }
+    }
+
+    /// Decodes one message body (without the length prefix) of a link that speaks `version`.
+    pub fn decode(version: u16, body: &[u8]) -> Result<ControlMsg> {
+        let msg = Self::decode_any(body)?;
+        ensure!(msg.min_version() <= version, "message of a newer protocol on a v{version} link");
+        Ok(msg)
+    }
+
+    fn decode_any(body: &[u8]) -> Result<ControlMsg> {
         let mut r = Reader(body);
         let msg = match r.u8()? {
             1 => {
@@ -380,7 +439,7 @@ impl ControlMsg {
                 let device_name = r.string()?;
                 // Other versions carry other fields; keep only what the PC needs to reject them
                 // with a readable reason.
-                let phone = if version == PROTOCOL_VERSION {
+                let phone = if (MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&version) {
                     r.phone()?
                 } else {
                     r.0 = &[];
@@ -406,11 +465,15 @@ impl ControlMsg {
                 5 => PcRequest::Media(
                     MediaCommand::from_code(r.u8()?).context("unknown media command")?,
                 ),
+                6 => PcRequest::PhoneOnly(r.bool()?),
+                7 => PcRequest::Autostart(r.bool()?),
                 k => bail!("unknown PC request {k}"),
             }),
             8 => ControlMsg::SetPhone(match r.u8()? {
                 0 => PhoneRequest::Mic(r.bool()?),
                 1 => PhoneRequest::Volume(r.level()?),
+                2 => PhoneRequest::Muted(r.bool()?),
+                3 => PhoneRequest::Headset(r.headset()?),
                 k => bail!("unknown phone request {k}"),
             }),
             9 => ControlMsg::PcMedia(PcMedia {
@@ -425,6 +488,9 @@ impl ControlMsg {
                 title: r.string()?,
                 artist: r.string()?,
             }),
+            10 => ControlMsg::Info(r.info()?),
+            11 => ControlMsg::PcExtra(r.pc_extra()?),
+            12 => ControlMsg::PhoneExtra(r.phone_extra()?),
             t => bail!("unknown control message tag {t}"),
         };
         ensure!(r.0.is_empty(), "trailing bytes in control message");
@@ -437,15 +503,15 @@ impl ControlMsg {
         Ok(())
     }
 
-    /// Reads one framed message from a QUIC receive stream.
-    pub async fn read_from(recv: &mut iroh::endpoint::RecvStream) -> Result<ControlMsg> {
+    /// Reads one framed message of a link that speaks `version`.
+    pub async fn read_from(recv: &mut iroh::endpoint::RecvStream, version: u16) -> Result<ControlMsg> {
         let mut len = [0u8; 2];
         recv.read_exact(&mut len).await?;
         let len = u16::from_le_bytes(len) as usize;
         ensure!(len > 0 && len <= MAX_CONTROL_LEN, "bad control message length {len}");
         let mut body = vec![0u8; len];
         recv.read_exact(&mut body).await?;
-        ControlMsg::decode(&body)
+        ControlMsg::decode(version, &body)
     }
 }
 
@@ -461,7 +527,7 @@ pub(crate) fn truncate_utf8(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-fn put_str(out: &mut Vec<u8>, s: &str) {
+pub(crate) fn put_str(out: &mut Vec<u8>, s: &str) {
     let s = truncate_utf8(s, MAX_NAME_LEN);
     out.push(s.len() as u8);
     out.extend_from_slice(s.as_bytes());
@@ -589,6 +655,40 @@ mod tests {
         assert!(DatagramHeader::parse(&big[..DATAGRAM_HEADER_LEN + MAX_AUDIO_PAYLOAD]).is_ok());
     }
 
+    fn decode(body: &[u8]) -> Result<ControlMsg> {
+        ControlMsg::decode(PROTOCOL_VERSION, body)
+    }
+
+    /// Frames of released v3 builds: a v3 link must keep producing exactly these bytes.
+    #[test]
+    fn v3_frames_are_unchanged() {
+        let phone = PhoneControls { mic: true, mic_ready: false, volume: Some(60) };
+        let pc = PcControls {
+            audio: true,
+            mic: false,
+            mic_default: true,
+            volume: Some(Volume { level: 42, muted: true }),
+        };
+        let mut hello = vec![25, 0, 1, 3, 0];
+        hello.extend_from_slice(&[9; 16]);
+        hello.extend_from_slice(&[2, b'P', b'5', 1, 0, 60]);
+        let frames: [(ControlMsg, &[u8]); 6] = [
+            (ControlMsg::Hello { version: 3, secret: [9; 16], device_name: "P5".into(), phone }, &hello[..]),
+            (
+                ControlMsg::Welcome { pc_name: "PC".into(), pc, mic_demanded: true },
+                &[10, 0, 2, 2, b'P', b'C', 1, 0, 1, 42, 1, 1],
+            ),
+            (ControlMsg::PcState(pc), &[6, 0, 4, 1, 0, 1, 42, 1]),
+            (ControlMsg::PhoneState(phone), &[4, 0, 6, 1, 0, 60]),
+            (ControlMsg::SetPc(PcRequest::Mute(true)), &[3, 0, 7, 4, 1]),
+            (ControlMsg::SetPhone(PhoneRequest::Volume(80)), &[3, 0, 8, 1, 80]),
+        ];
+        for (msg, frame) in frames {
+            assert_eq!(msg.encode(), frame, "{msg:?}");
+            assert_eq!(ControlMsg::decode(3, &frame[2..]).unwrap(), msg);
+        }
+    }
+
     #[test]
     fn control_roundtrip_and_garbage() {
         let pc = PcControls {
@@ -642,26 +742,26 @@ mod tests {
             let enc = m.encode();
             let len = u16::from_le_bytes([enc[0], enc[1]]) as usize;
             assert_eq!(len, enc.len() - 2);
-            assert_eq!(ControlMsg::decode(&enc[2..]).unwrap(), m);
+            assert_eq!(decode(&enc[2..]).unwrap(), m);
             // truncated and trailing garbage are rejected
-            assert!(ControlMsg::decode(&enc[2..enc.len() - 1]).is_err());
+            assert!(decode(&enc[2..enc.len() - 1]).is_err());
             let mut extra = enc[2..].to_vec();
             extra.push(0);
-            assert!(ControlMsg::decode(&extra).is_err());
+            assert!(decode(&extra).is_err());
         }
-        assert!(ControlMsg::decode(&[99]).is_err());
-        assert!(ControlMsg::decode(&[5, 2]).is_err());
+        assert!(decode(&[99]).is_err());
+        assert!(decode(&[5, 2]).is_err());
         // volume levels above 100 and unknown request kinds are rejected
-        assert!(ControlMsg::decode(&[7, 3, 101]).is_err());
-        assert!(ControlMsg::decode(&[7, 9, 0]).is_err());
-        assert!(ControlMsg::decode(&[8, 1, 0xFF]).is_err());
-        assert!(ControlMsg::decode(&[6, 1, 1, 101]).is_err());
+        assert!(decode(&[7, 3, 101]).is_err());
+        assert!(decode(&[7, 9, 0]).is_err());
+        assert!(decode(&[8, 1, 0xFF]).is_err());
+        assert!(decode(&[6, 1, 1, 101]).is_err());
         // mute without a known volume is not canonical
-        assert!(ControlMsg::decode(&[4, 1, 1, 0, 0xFF, 1]).is_err());
-        assert_eq!(ControlMsg::decode(&[4, 1, 1, 0, 0xFF, 0]).unwrap(), ControlMsg::PcState(PcControls::default()));
+        assert!(decode(&[4, 1, 1, 0, 0xFF, 1]).is_err());
+        assert_eq!(decode(&[4, 1, 1, 0, 0xFF, 0]).unwrap(), ControlMsg::PcState(PcControls::default()));
         // unknown media commands and playback states are rejected
-        assert!(ControlMsg::decode(&[7, 5, 5]).is_err());
-        assert!(ControlMsg::decode(&[9, 4, 0, 0, 0]).is_err());
+        assert!(decode(&[7, 5, 5]).is_err());
+        assert!(decode(&[9, 4, 0, 0, 0]).is_err());
     }
 
     #[test]
@@ -686,7 +786,7 @@ mod tests {
         })
         .encode();
         assert!(enc.len() - 2 <= MAX_CONTROL_LEN);
-        let ControlMsg::PcMedia(m) = ControlMsg::decode(&enc[2..]).unwrap() else { panic!() };
+        let ControlMsg::PcMedia(m) = decode(&enc[2..]).unwrap() else { panic!() };
         assert_eq!(m.title, "я".repeat(MAX_NAME_LEN / 2));
     }
 
@@ -696,7 +796,7 @@ mod tests {
         let mut v1 = vec![1, 1, 0];
         v1.extend_from_slice(&[7; 16]);
         v1.extend_from_slice(&[2, b'P', b'5', 1]);
-        let ControlMsg::Hello { version, device_name, phone, .. } = ControlMsg::decode(&v1).unwrap() else {
+        let ControlMsg::Hello { version, device_name, phone, .. } = decode(&v1).unwrap() else {
             panic!("not a Hello");
         };
         assert_eq!((version, device_name.as_str(), phone), (1, "P5", PhoneControls::default()));
@@ -712,7 +812,7 @@ mod tests {
             phone: PhoneControls { mic: true, mic_ready: true, volume: Some(5) },
         }
         .encode();
-        let ControlMsg::Hello { version, device_name, .. } = ControlMsg::decode(&v2.split_off(2)).unwrap() else {
+        let ControlMsg::Hello { version, device_name, .. } = decode(&v2.split_off(2)).unwrap() else {
             panic!("not a Hello");
         };
         assert_eq!((version, device_name.as_str()), (2, "Old"));

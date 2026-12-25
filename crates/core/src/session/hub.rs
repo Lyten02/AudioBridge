@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
+use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, VarInt};
 use iroh::Endpoint;
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, watch};
@@ -16,15 +16,16 @@ use tracing::Instrument;
 use tokio::task::JoinHandle;
 
 use super::{
-    clear_connection_status, net, recv_media, retry::RetrySchedule, spawn_control_reader, stats_loop, ConnState,
-    Dir, HubConfig, HubStatus, Media, NetOptions, PeerStatus, Status, StatusCell,
+    clear_connection_status, net, recv_media, retry::RetrySchedule, send_control, spawn_control_reader, stats_loop,
+    ConnState, Dir, HubConfig, HubStatus, Media, NetOptions, PeerStatus, Status, StatusCell, CLOSE_SHUTDOWN,
 };
 use crate::audio::tx::TxStats;
 use crate::audio::{CaptureHandle, IncomingStream, OutgoingStream, PlayoutHandle, RxSlot};
 use crate::pairing::PairingInfo;
 use crate::proto::{
-    ControlMsg, DatagramHeader, PacketKind, PcControls, PcRequest, PhoneControls, PhoneRequest, StreamId, ALPN,
-    DATAGRAM_HEADER_LEN, PROTOCOL_VERSION,
+    ControlMsg, DatagramHeader, HeadsetControls, Os, PacketKind, PcControls, PcExtra, PcRequest, PeerInfo,
+    PhoneControls, PhoneExtra, PhoneRequest, StreamId, ALPN, DATAGRAM_HEADER_LEN, MIN_PROTOCOL_VERSION,
+    REJECT_VERSION,
 };
 
 /// Maximum number of simultaneously paired PCs.
@@ -37,6 +38,9 @@ const MIC_BITRATE: i32 = 64_000;
 const MIC_COMPLEXITY: i32 = 5;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// A PC that rejected our protocol version is dialed with the old one this long before the new one
+/// is tried again (sooner if it announced a shutdown: it may come back updated).
+const OLD_PC_MEMORY: Duration = Duration::from_secs(30 * 60);
 /// While another PC is connected the radio is in use anyway: resting PCs are still tried this often.
 const REST_POLL: Duration = Duration::from_secs(300);
 /// A session shorter than this does not reset the backoff (avoids tight reconnect loops).
@@ -48,11 +52,15 @@ const PACE_INTERVAL: Duration = Duration::from_millis(20);
 struct Shared {
     endpoint: Endpoint,
     device_name: String,
+    app_version: String,
+    max_protocol: u16,
     status: Arc<watch::Sender<HubStatus>>,
     /// Phone-side controls, reported to every PC.
     phone: watch::Sender<PhoneControls>,
-    /// Requests from PCs, for the app to apply.
-    requests: mpsc::UnboundedSender<PhoneRequest>,
+    /// Headphone buttons, reported to every v4 PC.
+    headset: watch::Sender<HeadsetControls>,
+    /// Requests from PCs (peer id, request), for the app to apply.
+    requests: mpsc::UnboundedSender<(String, PhoneRequest)>,
     /// Incremented by `network_changed()`; every peer task watches it.
     net_changed: watch::Sender<u64>,
     /// Incremented by `wake()`; every peer task watches it.
@@ -63,7 +71,7 @@ struct Shared {
     mic: OutgoingStream,
     slot_busy: Mutex<[bool; SLOTS]>,
     /// Peer ids muted on the phone (see [`Hub::set_muted`]); may name PCs not added yet.
-    muted: Mutex<Vec<String>>,
+    muted: watch::Sender<Vec<String>>,
     cancel: CancellationToken,
     runtime: tokio::runtime::Handle,
 }
@@ -72,6 +80,7 @@ struct Shared {
 #[derive(Clone, Copy, Debug)]
 struct Remote {
     pc: PcControls,
+    extra: PcExtra,
     mic_demand: bool,
 }
 
@@ -82,6 +91,8 @@ struct Peer {
     info: Mutex<PairingInfo>,
     status: StatusCell,
     remote: Mutex<Option<Remote>>,
+    /// When this PC last rejected our protocol version.
+    old_since: Mutex<Option<Instant>>,
     /// Requests for this PC while connected (written by the session's control loop).
     to_pc: Mutex<Option<mpsc::UnboundedSender<PcRequest>>>,
     mic_stats: Arc<TxStats>,
@@ -106,7 +117,7 @@ struct PeerEntry {
 pub struct Hub {
     shared: Arc<Shared>,
     peers: Mutex<Vec<PeerEntry>>,
-    requests: Mutex<Option<mpsc::UnboundedReceiver<PhoneRequest>>>,
+    requests: Mutex<Option<mpsc::UnboundedReceiver<(String, PhoneRequest)>>>,
 }
 
 impl Hub {
@@ -126,8 +137,11 @@ impl Hub {
         let shared = Arc::new(Shared {
             endpoint,
             device_name: cfg.device_name,
+            app_version: cfg.app_version,
+            max_protocol: opts.max_protocol,
             status: Arc::new(watch::channel(status).0),
             phone: watch::channel(phone).0,
+            headset: watch::channel(HeadsetControls::default()).0,
             requests: requests_tx,
             net_changed: watch::channel(0).0,
             woken: watch::channel(0).0,
@@ -135,7 +149,7 @@ impl Hub {
             pc_audio: IncomingStream::new_mixed(StreamId::PcAudio, SLOTS)?,
             mic: OutgoingStream::new(StreamId::Mic, MIC_BITRATE, MIC_COMPLEXITY)?,
             slot_busy: Mutex::new([false; SLOTS]),
-            muted: Mutex::new(Vec::new()),
+            muted: watch::channel(Vec::new()).0,
             cancel: CancellationToken::new(),
             runtime: tokio::runtime::Handle::current(),
         });
@@ -203,6 +217,7 @@ impl Hub {
                 },
                 info: Mutex::new(info),
                 remote: Mutex::new(None),
+                old_since: Mutex::new(None),
                 to_pc: Mutex::new(None),
                 mic_stats: Arc::new(TxStats::default()),
                 audio_started: tokio::sync::Notify::new(),
@@ -248,14 +263,14 @@ impl Hub {
     /// audio is left out of the mix, with a short ramp. Replaces the previous set; ids of PCs that
     /// are not paired yet apply once they are added.
     pub fn set_muted(&self, ids: Vec<String>) {
-        *self.shared.muted.lock() = ids;
+        self.shared.muted.send_replace(ids);
         self.apply_muted(&self.peers.lock());
     }
 
     /// Pushes the muted set to the peers' mixer slots and status entries. Unmuting restarts the
     /// PC's stream, so the playout never replays audio queued before or during the mute.
     fn apply_muted(&self, current: &[PeerEntry]) {
-        let muted = self.shared.muted.lock();
+        let muted = self.shared.muted.borrow();
         for e in current {
             let on = muted.contains(&e.id);
             let rx = e.peer.rx();
@@ -312,6 +327,21 @@ impl Hub {
         }
     }
 
+    /// Headphone-button settings, for the PCs to show. The app acts on them, not the hub.
+    pub fn set_headset(&self, headset: HeadsetControls) {
+        self.shared.headset.send_if_modified(|v| std::mem::replace(v, headset) != headset);
+    }
+
+    /// Endpoint id of this phone: what a PC sees as the id of its peer.
+    pub fn id(&self) -> String {
+        self.shared.endpoint.id().to_string()
+    }
+
+    /// Peak of the played mix since the previous call, `0.0..=1.0`.
+    pub fn take_pc_audio_level(&self) -> f32 {
+        self.shared.pc_audio.take_level()
+    }
+
     /// Sends a remote-control request to the PC `peer_id`; `false` if it is not connected.
     pub fn request_pc(&self, peer_id: &str, req: PcRequest) -> bool {
         let peers = self.peers.lock();
@@ -322,9 +352,10 @@ impl Hub {
         sent
     }
 
-    /// Remote-control requests from PCs. The hub does not apply them; the app does (and
-    /// reports the result through [`Hub::set_phone_controls`]). `None` after the first call.
-    pub fn take_requests(&self) -> Option<mpsc::UnboundedReceiver<PhoneRequest>> {
+    /// Remote-control requests from PCs with the id of the asking PC. The hub does not apply them;
+    /// the app does (and reports the result through [`Hub::set_phone_controls`],
+    /// [`Hub::set_muted`] and [`Hub::set_headset`]). `None` after the first call.
+    pub fn take_requests(&self) -> Option<mpsc::UnboundedReceiver<(String, PhoneRequest)>> {
         self.requests.lock().take()
     }
 
@@ -412,9 +443,9 @@ impl Peer {
     fn refresh_toggles(&self) {
         let allowed = self.hub.phone.borrow().mic_allowed();
         let remote = *self.remote.lock();
-        let (pc, mic, demand, connected) = match remote {
-            Some(r) => (r.pc, allowed && r.pc.mic, r.mic_demand, true),
-            None => (PcControls::default(), allowed, false, false),
+        let (pc, extra, mic, demand, connected) = match remote {
+            Some(r) => (r.pc, r.extra, allowed && r.pc.mic, r.mic_demand, true),
+            None => (PcControls::default(), PcExtra::default(), allowed, false, false),
         };
         self.hub
             .mic
@@ -426,6 +457,7 @@ impl Peer {
             s.mic_enabled = mic;
             s.mic_demanded = demand;
             s.pc = pc;
+            s.pc_extra = extra;
         });
     }
 
@@ -536,8 +568,34 @@ impl Peer {
         }
     }
 
-    /// Dials the PC and performs the Hello/Welcome handshake.
+    /// Connects with the newest protocol version the PC accepts.
     async fn connect_once(&self) -> Result<Session> {
+        let newest = self.hub.max_protocol;
+        let known_old = self.old_since.lock().is_some_and(|t| t.elapsed() < OLD_PC_MEMORY);
+        if !known_old {
+            match self.dial(newest).await? {
+                Dialed::Accepted(session) => {
+                    *self.old_since.lock() = None;
+                    return Ok(session);
+                }
+                Dialed::OldPc(reason) if newest == MIN_PROTOCOL_VERSION => bail!("rejected by PC: {reason}"),
+                Dialed::OldPc(_) => {
+                    tracing::info!("PC does not speak v{newest}; falling back to v{MIN_PROTOCOL_VERSION}");
+                    *self.old_since.lock() = Some(Instant::now());
+                }
+            }
+        }
+        match self.dial(MIN_PROTOCOL_VERSION).await? {
+            Dialed::Accepted(session) => Ok(session),
+            Dialed::OldPc(reason) => {
+                *self.old_since.lock() = None;
+                bail!("rejected by PC: {reason}")
+            }
+        }
+    }
+
+    /// Dials the PC and performs the Hello/Welcome handshake of `version`.
+    async fn dial(&self, version: u16) -> Result<Dialed> {
         let info = self.info.lock().clone();
         let conn = tokio::time::timeout(
             CONNECT_TIMEOUT,
@@ -550,14 +608,14 @@ impl Peer {
             let (mut send, mut recv) = conn.open_bi().await?;
             let phone = *self.hub.phone.borrow();
             ControlMsg::Hello {
-                version: PROTOCOL_VERSION,
+                version,
                 secret: *info.secret(),
                 device_name: self.hub.device_name.clone(),
                 phone,
             }
             .write_to(&mut send)
             .await?;
-            match ControlMsg::read_from(&mut recv).await? {
+            match ControlMsg::read_from(&mut recv, version).await? {
                 ControlMsg::Welcome {
                     pc_name,
                     pc,
@@ -565,16 +623,24 @@ impl Peer {
                 } => {
                     *self.remote.lock() = Some(Remote {
                         pc,
+                        extra: PcExtra::default(),
                         mic_demand: mic_demanded,
                     });
-                    Ok((send, recv, pc_name, phone))
+                    Ok(Ok((send, recv, pc_name, phone)))
                 }
+                ControlMsg::Reject { reason } if reason.starts_with(REJECT_VERSION) => Ok(Err(reason)),
                 ControlMsg::Reject { reason } => bail!("rejected by PC: {reason}"),
                 other => bail!("unexpected handshake reply {other:?}"),
             }
         };
         match tokio::time::timeout(HELLO_TIMEOUT, handshake).await {
-            Ok(Ok((send, recv, pc_name, sent))) => Ok(Session { conn, send, recv, pc_name, sent }),
+            Ok(Ok(Ok((send, recv, pc_name, sent)))) => {
+                Ok(Dialed::Accepted(Session { conn, version, send, recv, pc_name, sent }))
+            }
+            Ok(Ok(Err(reason))) => {
+                conn.close(VarInt::from_u32(0), b"protocol version");
+                Ok(Dialed::OldPc(reason))
+            }
             Ok(Err(err)) => {
                 conn.close(VarInt::from_u32(0), b"handshake failed");
                 Err(err)
@@ -588,9 +654,9 @@ impl Peer {
 
     /// Runs one connected session; returns the reason it ended.
     async fn run_session(&self, session: Session) -> String {
-        let Session { conn, send, recv, pc_name, sent } = session;
+        let Session { conn, version, send, recv, pc_name, sent } = session;
         let conn = &conn;
-        tracing::info!("connected to '{pc_name}'");
+        tracing::info!("connected to '{pc_name}' (v{version})");
         self.rx().feeder.lock().reset();
         self.hub
             .mic
@@ -603,6 +669,7 @@ impl Peer {
             clear_connection_status(s);
             s.state = ConnState::Connected;
             s.peer_name = Some(pc_name);
+            s.peer_info = None;
             s.last_error = None;
         });
         self.update_entry(|p| std::mem::take(&mut p.resting));
@@ -619,7 +686,7 @@ impl Peer {
         let reason = tokio::select! {
             _ = self.cancel.cancelled() => "removed".to_owned(),
             e = conn.closed() => format!("connection closed: {e}"),
-            r = self.control_loop(send, recv, sent, to_pc_rx) => match r {
+            r = self.control_loop(version, send, recv, sent, to_pc_rx) => match r {
                 Ok(()) => "control stream closed".to_owned(),
                 Err(err) => format!("control stream: {err:#}"),
             },
@@ -628,6 +695,11 @@ impl Peer {
             _ = self.pace_loop(conn) => "pacing ended".to_owned(),
         };
         *self.to_pc.lock() = None;
+        if let Some(ConnectionError::ApplicationClosed(close)) = conn.close_reason() {
+            if close.error_code == VarInt::from_u32(CLOSE_SHUTDOWN) {
+                *self.old_since.lock() = None;
+            }
+        }
         self.hub.mic.tx.shared.set_target(self.slot, None, &self.mic_stats);
         *self.remote.lock() = None;
         conn.close(VarInt::from_u32(0), b"bye");
@@ -677,14 +749,32 @@ impl Peer {
         }
     }
 
+    /// The v4 controls as this PC should see them.
+    fn extra(&self) -> PhoneExtra {
+        let StatusCell::Peer { id, .. } = &self.status else { return PhoneExtra::default() };
+        PhoneExtra {
+            muted: self.hub.muted.borrow().iter().any(|m| **m == **id),
+            headset: *self.hub.headset.borrow(),
+        }
+    }
+
     async fn control_loop(
         &self,
+        version: u16,
         mut send: SendStream,
         recv: RecvStream,
         mut sent: PhoneControls,
         mut to_pc: mpsc::UnboundedReceiver<PcRequest>,
     ) -> Result<()> {
-        let mut incoming = spawn_control_reader(recv);
+        let mut incoming = spawn_control_reader(recv, version);
+        let mut muted_rx = self.hub.muted.subscribe();
+        let mut headset_rx = self.hub.headset.subscribe();
+        let mut sent_extra = self.extra();
+        if version >= 4 {
+            let info = PeerInfo { os: Os::current(), app_version: self.hub.app_version.clone() };
+            ControlMsg::Info(info).write_to(&mut send).await?;
+            ControlMsg::PhoneExtra(sent_extra).write_to(&mut send).await?;
+        }
         let mut phone_rx = self.hub.phone.subscribe();
         // the controls may have changed between Hello and now
         phone_rx.mark_changed();
@@ -695,7 +785,13 @@ impl Peer {
                     match msg {
                         ControlMsg::SetPhone(req) => {
                             tracing::info!("PC request: {req:?}");
-                            let _ = self.hub.requests.send(req);
+                            if let StatusCell::Peer { id, .. } = &self.status {
+                                let _ = self.hub.requests.send((id.to_string(), req));
+                            }
+                            continue;
+                        }
+                        ControlMsg::Info(info) => {
+                            self.status.update(|s| s.peer_info = Some(info));
                             continue;
                         }
                         ControlMsg::PcMedia(media) => {
@@ -708,6 +804,7 @@ impl Peer {
                             let r = remote.as_mut().context("not connected")?;
                             match msg {
                                 ControlMsg::PcState(pc) => r.pc = pc,
+                                ControlMsg::PcExtra(extra) => r.extra = extra,
                                 ControlMsg::MicDemand(on) => r.mic_demand = on,
                                 other => tracing::debug!("unexpected control message {other:?}"),
                             }
@@ -716,7 +813,17 @@ impl Peer {
                     self.refresh_toggles();
                 }
                 Some(req) = to_pc.recv() => {
-                    ControlMsg::SetPc(req).write_to(&mut send).await?;
+                    send_control(&mut send, version, ControlMsg::SetPc(req)).await?;
+                }
+                r = async { tokio::select! { r = muted_rx.changed() => r, r = headset_rx.changed() => r } },
+                    if version >= 4 =>
+                {
+                    r?;
+                    let now = self.extra();
+                    if now != sent_extra {
+                        ControlMsg::PhoneExtra(now).write_to(&mut send).await?;
+                        sent_extra = now;
+                    }
                 }
                 r = phone_rx.changed() => {
                     r?;
@@ -740,9 +847,17 @@ enum Rested {
     Poll,
 }
 
+enum Dialed {
+    Accepted(Session),
+    /// The PC does not know the version we named; its reason.
+    OldPc(String),
+}
+
 /// A handshaken connection to a PC.
 struct Session {
     conn: Connection,
+    /// Protocol version of this link.
+    version: u16,
     send: SendStream,
     recv: RecvStream,
     pc_name: String,
@@ -787,14 +902,15 @@ mod tests {
     async fn rests_while_the_pc_is_off_and_connects_after_a_wake() {
         let (sdir, hdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let start = |port| {
-            let cfg = ServerConfig { data_dir: sdir.path().to_path_buf(), pc_name: "PC".into() };
+            let cfg =
+                ServerConfig { data_dir: sdir.path().to_path_buf(), pc_name: "PC".into(), app_version: "t".into() };
             Server::start_with_options(cfg, NetOptions { port: Some(port), ..NetOptions::local_only() })
         };
         let server = start(0).await.unwrap();
         let pairing = server.pairing().borrow().clone().unwrap();
         let port: u16 = std::fs::read_to_string(sdir.path().join("server.port")).unwrap().trim().parse().unwrap();
         let hub = Hub::start_with_options(
-            HubConfig { data_dir: hdir.path().to_path_buf(), device_name: "Phone".into() },
+            HubConfig { data_dir: hdir.path().to_path_buf(), device_name: "Phone".into(), app_version: "t".into() },
             NetOptions::local_only(),
         )
         .await
@@ -833,6 +949,7 @@ mod tests {
             ServerConfig {
                 data_dir: sdir.path().to_path_buf(),
                 pc_name: "PC".into(),
+                app_version: "t".into(),
             },
             NetOptions::local_only(),
         )
@@ -842,6 +959,7 @@ mod tests {
             HubConfig {
                 data_dir: hdir.path().to_path_buf(),
                 device_name: "Phone".into(),
+                app_version: "t".into(),
             },
             NetOptions::local_only(),
         )

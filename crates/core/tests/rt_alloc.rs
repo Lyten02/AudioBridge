@@ -57,6 +57,7 @@ async fn push_and_fill_never_allocate() {
         ServerConfig {
             data_dir: sdir.path().to_path_buf(),
             pc_name: "PC".into(),
+            app_version: "test".into(),
         },
         NetOptions::local_only(),
     )
@@ -66,6 +67,7 @@ async fn push_and_fill_never_allocate() {
         HubConfig {
             data_dir: hdir.path().to_path_buf(),
             device_name: "Phone".into(),
+            app_version: "test".into(),
         },
         NetOptions::local_only(),
     )

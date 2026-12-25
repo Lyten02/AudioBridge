@@ -11,19 +11,23 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iroh::endpoint::{Connection, RecvStream};
+use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::TransportAddr;
 use tokio::sync::{mpsc, watch, Notify};
 
 use crate::audio::tx::TxStats;
 use crate::audio::RxSlot;
-use crate::proto::{ControlMsg, DatagramHeader, PacketKind, StreamId};
+use crate::proto::{ControlMsg, DatagramHeader, PacketKind, StreamId, PROTOCOL_VERSION};
 
 pub use crate::proto::{
-    MediaCommand, PcControls, PcMedia, PcRequest, PhoneControls, PhoneRequest, Playback, Volume,
+    HeadsetControls, MediaCommand, Os, PcControls, PcExtra, PcMedia, PcRequest, PeerInfo, PhoneControls, PhoneExtra,
+    PhoneRequest, Playback, TapAction, Volume,
 };
 pub use hub::{Hub, MAX_PEERS};
 pub use server::Server;
+
+/// Close code of a PC that stops on purpose (also when it restarts after an update).
+const CLOSE_SHUTDOWN: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnState {
@@ -60,6 +64,11 @@ pub struct Status {
     /// Phone name on the PC side; PC name on the phone side (the pairing name until the PC
     /// introduces itself, then the last name it reported).
     pub peer_name: Option<String>,
+    /// PC side: endpoint id of the connected phone. Always `None` on the phone side
+    /// ([`PeerStatus::id`]).
+    pub peer_id: Option<String>,
+    /// System and app of the peer; `None` until it introduces itself and for a v3 peer.
+    pub peer_info: Option<PeerInfo>,
     pub path: Option<PathKind>,
     pub rtt_ms: Option<f32>,
     /// Effective toggle (PC side is authoritative, mirrored to the phone).
@@ -72,9 +81,13 @@ pub struct Status {
     pub mic: StreamStats,
     /// PC side: its own controls. Phone side: the controls this PC last reported.
     pub pc: PcControls,
+    /// The same for the v4 controls; all `None` for a v3 PC.
+    pub pc_extra: PcExtra,
     /// PC side: the connected phone's last reported controls (`None` without a phone).
     /// Always `None` on the phone side.
     pub phone: Option<PhoneControls>,
+    /// The same for the v4 controls; `None` for a v3 phone.
+    pub phone_extra: Option<PhoneExtra>,
     /// PC side: its own media session. Phone side: what this PC last reported (cleared on
     /// disconnect).
     pub media: PcMedia,
@@ -86,6 +99,8 @@ impl Status {
         Self {
             state: ConnState::Starting,
             peer_name: None,
+            peer_id: None,
+            peer_info: None,
             path: None,
             rtt_ms: None,
             pc_audio_enabled: true,
@@ -94,7 +109,9 @@ impl Status {
             pc_audio: StreamStats::default(),
             mic: StreamStats::default(),
             pc: PcControls::default(),
+            pc_extra: PcExtra::default(),
             phone: None,
+            phone_extra: None,
             media: PcMedia::default(),
             last_error: None,
         }
@@ -105,12 +122,16 @@ impl Status {
 pub struct ServerConfig {
     pub data_dir: std::path::PathBuf,
     pub pc_name: String,
+    /// Reported to the phone.
+    pub app_version: String,
 }
 
 /// Phone-side configuration.
 pub struct HubConfig {
     pub data_dir: std::path::PathBuf,
     pub device_name: String,
+    /// Reported to the PCs.
+    pub app_version: String,
 }
 
 /// Status of one paired PC.
@@ -167,11 +188,14 @@ pub struct NetOptions {
     /// Server IPv4 UDP port. `None`: the last used port (initially [`crate::proto::DEFAULT_PORT`]),
     /// falling back to a random port if busy. `Some(0)`: random. `Some(p)`: exactly `p`.
     pub port: Option<u16>,
+    /// Newest protocol version to speak. Lower it only to act as an older release (tests).
+    pub max_protocol: u16,
 }
 
 impl Default for NetOptions {
     fn default() -> Self {
         Self {
+            max_protocol: PROTOCOL_VERSION,
             relay: true,
             discovery: true,
             include_loopback: false,
@@ -188,6 +212,7 @@ impl NetOptions {
             discovery: false,
             include_loopback: true,
             port: Some(0),
+            max_protocol: PROTOCOL_VERSION,
         }
     }
 }
@@ -494,11 +519,11 @@ const CONTROL_QUEUE: usize = 32;
 /// then closes). Control loops poll the channel instead of `read_from` directly, so a
 /// `select!` branch firing mid-frame never drops half a message. The task ends by itself
 /// when the connection is closed.
-fn spawn_control_reader(mut recv: RecvStream) -> mpsc::Receiver<ControlMsg> {
+fn spawn_control_reader(mut recv: RecvStream, version: u16) -> mpsc::Receiver<ControlMsg> {
     let (tx, rx) = mpsc::channel(CONTROL_QUEUE);
     tokio::spawn(async move {
         loop {
-            match ControlMsg::read_from(&mut recv).await {
+            match ControlMsg::read_from(&mut recv, version).await {
                 Ok(msg) => {
                     if tx.send(msg).await.is_err() {
                         return;
@@ -512,6 +537,15 @@ fn spawn_control_reader(mut recv: RecvStream) -> mpsc::Receiver<ControlMsg> {
         }
     });
     rx
+}
+
+/// Writes a message unless the peer's version does not know it.
+async fn send_control(send: &mut SendStream, version: u16, msg: ControlMsg) -> anyhow::Result<()> {
+    if msg.min_version() > version {
+        tracing::info!("not sent, the peer speaks v{version}: {msg:?}");
+        return Ok(());
+    }
+    msg.write_to(send).await
 }
 
 /// Constant-time equality for the pairing secret.

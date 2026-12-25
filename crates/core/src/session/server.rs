@@ -13,15 +13,15 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    clear_connection_status, net, recv_media, secret_eq, spawn_control_reader, stats_loop, ConnState, Dir,
-    Media, NetOptions, ServerConfig, Status, StatusCell,
+    clear_connection_status, net, recv_media, secret_eq, send_control, spawn_control_reader, stats_loop, ConnState,
+    Dir, Media, NetOptions, ServerConfig, Status, StatusCell, CLOSE_SHUTDOWN,
 };
 use crate::audio::tx::TxStats;
 use crate::audio::{CaptureHandle, IncomingStream, OutgoingStream, PlayoutHandle};
 use crate::pairing::PairingInfo;
 use crate::proto::{
-    ControlMsg, PcControls, PcMedia, PcRequest, PhoneControls, PhoneRequest, StreamId, Volume,
-    PROTOCOL_VERSION,
+    ControlMsg, Os, PcControls, PcExtra, PcMedia, PcRequest, PeerInfo, PhoneControls, PhoneExtra, PhoneRequest,
+    StreamId, Volume, MIN_PROTOCOL_VERSION, REJECT_VERSION,
 };
 
 const PC_AUDIO_BITRATE: i32 = 192_000;
@@ -30,14 +30,24 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const ADDR_REFRESH: Duration = Duration::from_secs(30);
 const CLOSE_REPLACED: u32 = 1;
 const CLOSE_REJECTED: u32 = 2;
-const CLOSE_SHUTDOWN: u32 = 3;
 /// The server sends PC audio to exactly one phone.
 const PHONE: usize = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Toggles {
     pc: PcControls,
+    extra: PcExtra,
     mic_demand: bool,
+}
+
+/// What the connected phone told about itself.
+#[derive(Clone, Debug)]
+struct PhoneSide {
+    id: String,
+    controls: PhoneControls,
+    /// `None` for a v3 phone.
+    extra: Option<PhoneExtra>,
+    info: Option<PeerInfo>,
 }
 
 struct ActiveConn {
@@ -52,13 +62,15 @@ pub(super) struct Inner {
     endpoint: Endpoint,
     secret: [u8; 16],
     pc_name: String,
+    app_version: String,
+    max_protocol: u16,
     status_tx: Arc<watch::Sender<Status>>,
     status: StatusCell,
     toggles: watch::Sender<Toggles>,
     /// The PC's current media session (reported to the phone).
     media: watch::Sender<PcMedia>,
-    /// Controls of the connected phone (`None` without a phone).
-    phone: Mutex<Option<PhoneControls>>,
+    /// The connected phone (`None` without one).
+    phone: Mutex<Option<PhoneSide>>,
     /// Requests from the phone, for the app to apply.
     requests: mpsc::UnboundedSender<PcRequest>,
     pc_audio: OutgoingStream,
@@ -89,6 +101,7 @@ impl Server {
         let status = StatusCell::Single(status_tx.clone());
         let toggles = Toggles {
             pc: PcControls::default(),
+            extra: PcExtra::default(),
             mic_demand: false,
         };
         let (requests_tx, requests) = mpsc::unbounded_channel();
@@ -96,6 +109,8 @@ impl Server {
             endpoint,
             secret,
             pc_name: cfg.pc_name,
+            app_version: cfg.app_version,
+            max_protocol: opts.max_protocol,
             status_tx,
             status,
             toggles: watch::channel(toggles).0,
@@ -162,6 +177,16 @@ impl Server {
         self.inner.set_toggles(|t| t.pc.volume = volume);
     }
 
+    /// The v4 controls (reported to a v4 phone).
+    pub fn set_extra(&self, extra: PcExtra) {
+        self.inner.set_toggles(|t| t.extra = extra);
+    }
+
+    /// Peak of the sound sent to the phone since the previous call, `0.0..=1.0`.
+    pub fn take_pc_audio_level(&self) -> f32 {
+        self.inner.pc_audio.tx.shared.level.take()
+    }
+
     /// The PC's current media session (reported to the phone; only changes are sent).
     pub fn set_media(&self, media: PcMedia) {
         let changed = self.inner.media.send_if_modified(|m| {
@@ -210,6 +235,8 @@ impl Server {
         inner.status.update(|s| {
             clear_connection_status(s);
             s.peer_name = None;
+            s.peer_id = None;
+            s.peer_info = None;
             s.state = ConnState::Stopped;
         });
     }
@@ -280,16 +307,33 @@ impl Inner {
     fn refresh_status_toggles(&self) {
         let t = *self.toggles.borrow();
         let connected = self.active.lock().is_some();
-        let phone = if connected { *self.phone.lock() } else { None };
-        let phone_ok = phone.is_none_or(|p| p.mic_allowed());
+        let phone = if connected { self.phone.lock().clone() } else { None };
+        let phone_ok = phone.as_ref().is_none_or(|p| p.controls.mic_allowed());
         self.pc_audio.tx.shared.set_enabled(PHONE, connected && t.pc.audio);
         self.status.update(|s| {
             s.pc_audio_enabled = t.pc.audio;
             s.mic_enabled = t.pc.mic && phone_ok;
             s.mic_demanded = t.mic_demand;
             s.pc = t.pc;
-            s.phone = phone;
+            s.pc_extra = t.extra;
+            s.phone = phone.as_ref().map(|p| p.controls);
+            s.phone_extra = phone.as_ref().and_then(|p| p.extra);
+            (s.peer_id, s.peer_info) = phone.map_or((None, None), |p| (Some(p.id), p.info));
         });
+    }
+
+    /// Records a report of connection `id`, unless it was replaced meanwhile.
+    fn update_phone(&self, id: u64, f: impl FnOnce(&mut PhoneSide)) {
+        {
+            let active = self.active.lock();
+            if active.as_ref().is_some_and(|a| a.id == id) {
+                if let Some(phone) = self.phone.lock().as_mut() {
+                    f(phone);
+                    tracing::debug!("phone: {phone:?}");
+                }
+            }
+        }
+        self.refresh_status_toggles();
     }
 
     async fn accept_loop(self: Arc<Self>) {
@@ -334,13 +378,14 @@ impl Inner {
             secret,
             device_name,
             phone,
-        } = ControlMsg::read_from(&mut recv).await?
+        } = ControlMsg::read_from(&mut recv, self.max_protocol).await?
         else {
             bail!("expected Hello");
         };
-        let reason = if version != PROTOCOL_VERSION {
+        let reason = if !(MIN_PROTOCOL_VERSION..=self.max_protocol).contains(&version) {
             Some(format!(
-                "unsupported protocol version {version} (PC: {PROTOCOL_VERSION}); update AudioBridge on both devices"
+                "{REJECT_VERSION} {version} (PC: {}); update AudioBridge on both devices",
+                self.max_protocol
             ))
         } else if !secret_eq(&secret, &self.secret) {
             Some("invalid pairing secret".to_owned())
@@ -364,7 +409,7 @@ impl Inner {
         }
         .write_to(&mut send)
         .await?;
-        Ok(Some(Handshake { name: device_name, phone, sent, send, recv }))
+        Ok(Some(Handshake { name: device_name, version, phone, sent, send, recv }))
     }
 
     /// Makes `conn` the active phone connection, replacing any previous one.
@@ -389,9 +434,10 @@ impl Inner {
                 cancel: cancel.clone(),
                 to_phone,
             });
-            *self.phone.lock() = Some(hs.phone);
+            let id = conn.remote_id().to_string();
+            *self.phone.lock() = Some(PhoneSide { id, controls: hs.phone, extra: None, info: None });
         }
-        tracing::info!("phone '{}' connected ({}): {:?}", hs.name, conn.remote_id(), hs.phone);
+        tracing::info!("phone '{}' connected ({}, v{}): {:?}", hs.name, conn.remote_id(), hs.version, hs.phone);
         self.mic.slot(0).feeder.lock().reset();
         self.pc_audio
             .tx
@@ -405,7 +451,8 @@ impl Inner {
         });
         self.refresh_status_toggles();
         let this = self.clone();
-        let session = Session { id, sent: hs.sent, send: hs.send, recv: hs.recv, to_phone: to_phone_rx };
+        let session =
+            Session { id, version: hs.version, sent: hs.sent, send: hs.send, recv: hs.recv, to_phone: to_phone_rx };
         tokio::spawn(async move {
             this.run_connection(&conn, session, &cancel).await;
             let still_active = {
@@ -458,8 +505,13 @@ impl Inner {
     }
 
     async fn control_loop(&self, session: Session) -> Result<()> {
-        let Session { id, mut sent, mut send, recv, mut to_phone } = session;
-        let mut incoming = spawn_control_reader(recv);
+        let Session { id, version, mut sent, mut send, recv, mut to_phone } = session;
+        let mut incoming = spawn_control_reader(recv, version);
+        if version >= 4 {
+            let info = PeerInfo { os: Os::current(), app_version: self.app_version.clone() };
+            ControlMsg::Info(info).write_to(&mut send).await?;
+            ControlMsg::PcExtra(sent.extra).write_to(&mut send).await?;
+        }
         let mut toggles_rx = self.toggles.subscribe();
         // the toggles may have changed between Welcome and now
         toggles_rx.mark_changed();
@@ -471,16 +523,9 @@ impl Inner {
             tokio::select! {
                 msg = incoming.recv() => match msg {
                     None => return Ok(()),
-                    Some(ControlMsg::PhoneState(phone)) => {
-                        {
-                            let active = self.active.lock();
-                            if active.as_ref().is_some_and(|a| a.id == id) {
-                                *self.phone.lock() = Some(phone);
-                            }
-                        }
-                        tracing::debug!("phone controls: {phone:?}");
-                        self.refresh_status_toggles();
-                    }
+                    Some(ControlMsg::PhoneState(phone)) => self.update_phone(id, |p| p.controls = phone),
+                    Some(ControlMsg::PhoneExtra(extra)) => self.update_phone(id, |p| p.extra = Some(extra)),
+                    Some(ControlMsg::Info(info)) => self.update_phone(id, |p| p.info = Some(info)),
                     Some(ControlMsg::SetPc(req)) => {
                         tracing::info!("phone request: {req:?}");
                         let _ = self.requests.send(req);
@@ -488,13 +533,16 @@ impl Inner {
                     Some(other) => tracing::debug!("unexpected control message {other:?}"),
                 },
                 Some(req) = to_phone.recv() => {
-                    ControlMsg::SetPhone(req).write_to(&mut send).await?;
+                    send_control(&mut send, version, ControlMsg::SetPhone(req)).await?;
                 }
                 r = toggles_rx.changed() => {
                     r?;
                     let t = *toggles_rx.borrow_and_update();
                     if t.pc != sent.pc {
                         ControlMsg::PcState(t.pc).write_to(&mut send).await?;
+                    }
+                    if t.extra != sent.extra && version >= 4 {
+                        ControlMsg::PcExtra(t.extra).write_to(&mut send).await?;
                     }
                     if t.mic_demand != sent.mic_demand {
                         ControlMsg::MicDemand(t.mic_demand).write_to(&mut send).await?;
@@ -517,6 +565,8 @@ impl Inner {
 /// Result of an accepted `Hello`.
 struct Handshake {
     name: String,
+    /// Protocol version of this link: the one the phone named.
+    version: u16,
     phone: PhoneControls,
     /// Toggles carried by the `Welcome`.
     sent: Toggles,
@@ -527,6 +577,7 @@ struct Handshake {
 /// What the control loop of one connection owns.
 struct Session {
     id: u64,
+    version: u16,
     sent: Toggles,
     send: SendStream,
     recv: RecvStream,

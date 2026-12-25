@@ -47,6 +47,7 @@ async fn main() -> Result<()> {
         ServerConfig {
             data_dir,
             pc_name: "local_server".into(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
         },
         opts,
     )

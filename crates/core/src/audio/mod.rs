@@ -1,6 +1,7 @@
 //! Real-time audio handles at the platform boundary (48 kHz, f32, interleaved).
 
 pub(crate) mod codec;
+pub(crate) mod level;
 pub(crate) mod mixer;
 pub(crate) mod playout;
 pub(crate) mod rx;
@@ -15,6 +16,7 @@ use parking_lot::Mutex;
 use rtrb::{Producer, RingBuffer};
 
 use crate::proto::{StreamId, FRAME_SAMPLES, SAMPLE_RATE};
+use level::{peak, LevelMeter};
 use mixer::Mixer;
 use playout::Playout;
 use rx::{RxFeeder, RxShared, PACKET_QUEUE};
@@ -85,6 +87,7 @@ impl Drop for CaptureHandle {
 pub struct PlayoutHandle {
     inner: Option<PlayoutSource>,
     home: Home<PlayoutSource>,
+    level: Arc<LevelMeter>,
 }
 
 /// A single peer's playout, or the mix of several peers' playouts.
@@ -107,6 +110,7 @@ impl PlayoutHandle {
             PlayoutSource::Single(p) => p.fill(out),
             PlayoutSource::Mixed(m) => m.fill(out),
         }
+        self.level.add(peak(out));
     }
 }
 
@@ -169,6 +173,7 @@ pub(crate) struct RxSlot {
 pub(crate) struct IncomingStream {
     slots: Vec<RxSlot>,
     home: Home<PlayoutSource>,
+    level: Arc<LevelMeter>,
 }
 
 impl IncomingStream {
@@ -177,6 +182,7 @@ impl IncomingStream {
         let (slot, playout) = Self::make_slot(stream.channels())?;
         Ok(Self {
             slots: vec![slot],
+            level: Arc::default(),
             home: Arc::new(Mutex::new(Some(PlayoutSource::Single(Box::new(playout))))),
         })
     }
@@ -193,6 +199,7 @@ impl IncomingStream {
         }
         Ok(Self {
             slots,
+            level: Arc::default(),
             home: Arc::new(Mutex::new(Some(PlayoutSource::Mixed(Mixer::new(channels, playouts))))),
         })
     }
@@ -215,6 +222,11 @@ impl IncomingStream {
         &self.slots[i]
     }
 
+    /// Peak of the played audio since the previous call.
+    pub(crate) fn take_level(&self) -> f32 {
+        self.level.take()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.slots.len()
     }
@@ -229,6 +241,7 @@ impl IncomingStream {
         PlayoutHandle {
             inner: Some(inner),
             home: self.home.clone(),
+            level: self.level.clone(),
         }
     }
 }

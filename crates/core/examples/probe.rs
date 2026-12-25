@@ -114,6 +114,7 @@ async fn main() -> Result<()> {
         HubConfig {
             data_dir,
             device_name: "probe".into(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
         },
         opts,
     )

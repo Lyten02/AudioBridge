@@ -6,4 +6,5 @@
 pub mod audio;
 pub mod pairing;
 pub mod proto;
+mod proto_v4;
 pub mod session;
