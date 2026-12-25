@@ -7,6 +7,10 @@ use tauri::{ipc::Channel, State};
 #[cfg_attr(target_os = "android", path = "link_android.rs")]
 #[cfg_attr(target_os = "linux", path = "link_linux.rs")]
 mod link;
+#[cfg(target_os = "linux")]
+mod launch_linux;
+#[cfg(target_os = "linux")]
+mod window_linux;
 
 /// Mirrors `LinkEvent` of ui/src/link/link.ts.
 #[derive(Clone, Debug, Serialize)]

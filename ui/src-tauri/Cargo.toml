@@ -25,6 +25,11 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# The versions Tauri itself uses: the same GTK objects are shared with it.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+webkit2gtk = "3.1"
+
 [profile.dev]
 debug = "line-tables-only"
 incremental = false
