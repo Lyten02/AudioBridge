@@ -37,17 +37,14 @@
         android:theme="@style/Theme.AudioBridge"
         tools:targetApi="35">
 
+        <!-- singleTask: there is one Tauri window, so a pairing link opened from another app must reach this one. -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:exported="true"
             android:hardwareAccelerated="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
-            <!-- The pairing link holds a secret and is handled in Kotlin: never pass it to Flutter as a route. -->
-            <meta-data
-                android:name="flutter_deeplinking_enabled"
-                android:value="false" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -92,6 +89,17 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- The service starts this process at boot: nothing for the screen may load then. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+                tools:node="remove" />
+        </provider>
 
         <!-- Lets Play Services download the code-scanner UI module at install time. -->
         <meta-data

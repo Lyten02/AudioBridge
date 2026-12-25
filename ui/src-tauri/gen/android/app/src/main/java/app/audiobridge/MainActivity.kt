@@ -6,41 +6,89 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
 import android.widget.Toast
+import androidx.activity.SystemBarStyle
+import androidx.activity.addCallback
+import androidx.activity.enableEdgeToEdge
 import androidx.core.net.toUri
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import app.tauri.AppPlugin
+import app.tauri.PathPlugin
+import app.tauri.plugin.PluginManager
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
-import io.flutter.embedding.android.FlutterActivity
-import io.flutter.embedding.engine.FlutterEngine
 
 /**
- * Hosts the Flutter screen (app/) and owns everything that needs a visible activity: pairing by QR or deep link,
- * permissions and the system screens of the setup steps. The screen reaches it through [UiChannel].
+ * Hosts the web screen (ui/) and owns everything that needs a visible activity: pairing by QR or deep link,
+ * permissions and the system screens of the setup steps. The screen reaches it through [UiPlugin].
  */
-class MainActivity : FlutterActivity(), UiHost {
+class MainActivity : TauriActivity(), UiHost {
     private val prefs by lazy { Prefs.get(this) }
-    private var channel: UiChannel? = null
-
-    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        super.configureFlutterEngine(flutterEngine)
-        channel = UiChannel(flutterEngine.dartExecutor.binaryMessenger, this, this)
-    }
-
-    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        channel?.close()
-        channel = null
-        super.cleanUpFlutterEngine(flutterEngine)
-    }
+    private var page: WebView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Light icons on transparent bars, whatever the system theme is.
+        val bars = SystemBarStyle.dark(Color.TRANSPARENT)
+        enableEdgeToEdge(bars, bars)
         super.onCreate(savedInstanceState)
+        if (webViewVersion() < SAFE_AREA_WEBVIEW) padForSystemBars(findViewById(android.R.id.content))
+        // Tauri's own callback comes first while the page can go back.
+        onBackPressedDispatcher.addCallback(this) { moveTaskToBack(true) }
         if (savedInstanceState == null) handleIntent(intent)
     }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        // The process lives on with the service; Tauri leaves the page and its renderer running.
+        page?.let {
+            (it.parent as? ViewGroup)?.removeView(it)
+            it.destroy()
+        }
+        page = null
+    }
+
+    // region web page
+
+    override fun onWebViewCreate(webView: WebView) {
+        super.onWebViewCreate(webView)
+        page = webView
+        applyFontScale(resources.configuration)
+        // Tauri creates its plugins once per process. New ones per activity: no reference to a dead one stays behind.
+        PluginManager.load(webView, "app", AppPlugin(this), "{}")
+        PluginManager.load(webView, "path", PathPlugin(this), "{}")
+        PluginManager.load(webView, "link", UiPlugin(this), "{}")
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyFontScale(newConfig)
+    }
+
+    private fun applyFontScale(config: Configuration) {
+        page?.settings?.textZoom = (config.fontScale * 100).toInt()
+    }
+
+    private fun webViewVersion(): Int = version.substringBefore('.').toIntOrNull() ?: 0
+
+    /** An older WebView leaves the system bars out of `env(safe-area-inset-*)`. */
+    private fun padForSystemBars(content: View) = ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
+        val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+        WindowInsetsCompat.CONSUMED
+    }
+
+    // endregion
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -221,6 +269,9 @@ class MainActivity : FlutterActivity(), UiHost {
     companion object {
         private const val TAG = "AudioBridge"
         private const val PERMISSION_REQUEST = 1
+
+        /** The first major version whose CSS safe area includes the system bars. */
+        private const val SAFE_AREA_WEBVIEW = 136
 
         /** Opened from the notification when the mic is requested but RECORD_AUDIO is not granted yet. */
         const val ACTION_REQUEST_MIC = "app.audiobridge.action.REQUEST_MIC"
