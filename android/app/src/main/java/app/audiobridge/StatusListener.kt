@@ -10,4 +10,10 @@ interface StatusListener {
 
     /** A connected PC asks to set the phone media volume, in percent (0..100). */
     fun onRemoteVolume(percent: Int)
+
+    /** The connected PC [peerId] asks to mute or unmute its sound on the phone. */
+    fun onRemoteMuted(peerId: String, muted: Boolean)
+
+    /** A connected PC asks to replace the headphone-button settings ([HeadsetSettings.fromJson]). */
+    fun onRemoteHeadset(json: String)
 }

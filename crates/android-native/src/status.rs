@@ -370,7 +370,7 @@ impl NotifyGate {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use audiobridge_core::session::{PcControls, PcMedia, PeerStatus, Playback, Volume};
 
@@ -378,10 +378,14 @@ mod tests {
         StreamStats { active, buffer_ms, underruns: 3, lost_packets: 7, kbps }
     }
 
-    fn connected(name: Option<&str>) -> Status {
+    pub fn connected(name: Option<&str>) -> Status {
         Status {
             state: ConnState::Connected,
             peer_name: name.map(str::to_owned),
+            peer_id: None,
+            peer_info: None,
+            pc_extra: Default::default(),
+            phone_extra: None,
             path: Some(PathKind::Tailscale),
             rtt_ms: Some(4.234),
             pc_audio_enabled: true,

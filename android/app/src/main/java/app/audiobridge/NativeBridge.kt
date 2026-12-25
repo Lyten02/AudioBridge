@@ -7,7 +7,7 @@ object NativeBridge {
     }
 
     /** Idempotent; starts the runtime and logging (logcat tag "AudioBridge"). */
-    external fun init(filesDir: String, deviceName: String)
+    external fun init(filesDir: String, deviceName: String, appVersion: String)
 
     /** Returns JSON `{"id":"<peer_id>","name":"LYTEN"}`, or null if [uri] is not a valid pairing URI. Works before [init]. */
     external fun parsePairing(uri: String): String?
@@ -53,6 +53,18 @@ object NativeBridge {
      * callbacks as requests arrive, from a native thread.
      */
     external fun setListener(listener: StatusListener?)
+
+    /** The whole [UiFacts.json]. */
+    external fun setUiFacts(factsJson: String)
+
+    /** [UiListener.onUiEvent] gets `hello`, the current state and every later one; null stops them. */
+    external fun setUiListener(listener: UiListener?)
+
+    /**
+     * One request of the UI contract. Returns `{"reply":{…}}`, or with `"action"` and `"failed"` what Kotlin has to do
+     * first (see [UiBridge]); null before [init].
+     */
+    external fun uiCommand(json: String): String?
 
     // [controlPc] actions; keep in sync with crates/android-native/src/controls.rs.
     const val PC_AUDIO = 0

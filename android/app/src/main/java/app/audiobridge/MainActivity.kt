@@ -5,10 +5,8 @@ import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -22,7 +20,6 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -35,7 +32,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), UiHost {
     private lateinit var prefs: Prefs
     private val snackbar = SnackbarHostState()
 
@@ -109,8 +106,7 @@ class MainActivity : ComponentActivity() {
                     headset = headset,
                     headsetTargetId = headsetTarget,
                     lastMediaKey = lastMediaKey,
-                    // The service observes the settings and applies them right away.
-                    onHeadsetChange = prefs::setHeadset,
+                    onHeadsetChange = ::setHeadset,
                     serviceEnabled = serviceEnabled,
                     onServiceToggle = ::setServiceEnabled,
                 )
@@ -129,6 +125,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         systemStateVersion.intValue++
+        UiFacts.refresh()
         // Visible activity = while-in-use context: lets the service (re)acquire the microphone FGS type.
         startBridge()
     }
@@ -145,7 +142,7 @@ class MainActivity : ComponentActivity() {
 
     // region pairing
 
-    private fun scan() {
+    override fun scan() {
         val options = GmsBarcodeScannerOptions.Builder()
             .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
             .enableAutoZoom()
@@ -175,7 +172,7 @@ class MainActivity : ComponentActivity() {
         showMessage(getString(if (known) R.string.pc_updated else R.string.pc_added, pc.name))
     }
 
-    private fun removePc(id: String) {
+    override fun removePc(id: String) {
         prefs.removePc(id)
         if (!prefs.shouldRun()) BridgeService.stop(this) else startBridge()
     }
@@ -184,6 +181,14 @@ class MainActivity : ComponentActivity() {
         prefs.setMuted(id, muted)
         startBridge()
     }
+
+    override fun setMutedPcs(ids: Set<String>) {
+        prefs.setMutedPcs(ids)
+        startBridge()
+    }
+
+    /** The service observes the settings and applies them right away. */
+    override fun setHeadset(settings: HeadsetSettings) = prefs.setHeadset(settings)
 
     private fun setAllMuted(muted: Boolean) {
         prefs.setAllMuted(muted)
@@ -204,7 +209,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** The global switch: off really stops the service (connections, audio, notification); pairings stay. */
-    private fun setServiceEnabled(on: Boolean) {
+    override fun setServiceEnabled(on: Boolean) {
         prefs.setServiceEnabled(on)
         if (on) startBridge() else BridgeService.stop(this)
     }
@@ -213,7 +218,7 @@ class MainActivity : ComponentActivity() {
 
     // region mic
 
-    private fun setMic(on: Boolean) {
+    override fun setMic(on: Boolean) {
         if (on && !hasPermission(Manifest.permission.RECORD_AUDIO)) {
             requestMic.launch(Manifest.permission.RECORD_AUDIO)
             return
@@ -235,78 +240,83 @@ class MainActivity : ComponentActivity() {
 
     // region setup checklist
 
-    private fun hasPermission(permission: String) =
-        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+    private fun hasPermission(permission: String) = SetupSteps.hasPermission(this, permission)
 
-    private fun setupItems(autostartDone: Boolean): List<SetupItem> = buildList {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPermission(Manifest.permission.POST_NOTIFICATIONS)) {
-            add(
-                SetupItem(
-                    key = "notifications",
-                    title = R.string.setup_notifications,
-                    body = R.string.setup_notifications_body,
-                    primaryLabel = R.string.action_allow,
-                    onPrimary = { requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                ),
-            )
+    private fun setupItems(autostartDone: Boolean): List<SetupItem> =
+        SetupSteps.missing(this, autostartDone).mapNotNull(::setupItem)
+
+    private fun setupItem(step: String): SetupItem? = when (step) {
+        SetupSteps.NOTIFICATIONS -> SetupItem(
+            key = step,
+            title = R.string.setup_notifications,
+            body = R.string.setup_notifications_body,
+            primaryLabel = R.string.action_allow,
+            onPrimary = ::requestNotificationPermission,
+        )
+        SetupSteps.MICROPHONE -> SetupItem(
+            key = step,
+            title = R.string.setup_mic,
+            body = R.string.setup_mic_body,
+            primaryLabel = R.string.action_allow,
+            onPrimary = { requestMic.launch(Manifest.permission.RECORD_AUDIO) },
+        )
+        SetupSteps.BATTERY -> SetupItem(
+            key = step,
+            title = R.string.setup_battery,
+            body = R.string.setup_battery_body,
+            primaryLabel = R.string.action_allow,
+            onPrimary = { requestBatteryExemption() },
+        )
+        SetupSteps.AUTOSTART -> SetupItem(
+            key = step,
+            title = R.string.setup_autostart,
+            body = R.string.setup_autostart_body,
+            primaryLabel = R.string.action_open,
+            onPrimary = { openAutostartSettings() },
+            secondaryLabel = R.string.action_done,
+            onSecondary = { prefs.setAutostartDone(true) },
+        )
+        else -> null
+    }
+
+    override fun runSetup(step: String): Boolean {
+        when (step) {
+            SetupSteps.NOTIFICATIONS -> requestNotificationPermission()
+            SetupSteps.MICROPHONE -> requestMic.launch(Manifest.permission.RECORD_AUDIO)
+            SetupSteps.BATTERY -> return requestBatteryExemption()
+            // Whether it was switched on cannot be read: opening the settings counts as done.
+            SetupSteps.AUTOSTART -> return openAutostartSettings().also { if (it) prefs.setAutostartDone(true) }
+            else -> return false
         }
-        if (!hasPermission(Manifest.permission.RECORD_AUDIO)) {
-            add(
-                SetupItem(
-                    key = "mic",
-                    title = R.string.setup_mic,
-                    body = R.string.setup_mic_body,
-                    primaryLabel = R.string.action_allow,
-                    onPrimary = { requestMic.launch(Manifest.permission.RECORD_AUDIO) },
-                ),
-            )
-        }
-        if (!getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) {
-            add(
-                SetupItem(
-                    key = "battery",
-                    title = R.string.setup_battery,
-                    body = R.string.setup_battery_body,
-                    primaryLabel = R.string.action_allow,
-                    onPrimary = ::requestBatteryExemption,
-                ),
-            )
-        }
-        if (isXiaomi() && !autostartDone) {
-            add(
-                SetupItem(
-                    key = "autostart",
-                    title = R.string.setup_autostart,
-                    body = R.string.setup_autostart_body,
-                    primaryLabel = R.string.action_open,
-                    onPrimary = ::openAutostartSettings,
-                    secondaryLabel = R.string.action_done,
-                    onSecondary = { prefs.setAutostartDone(true) },
-                ),
-            )
+        return true
+    }
+
+    private fun requestNotificationPermission() {
+        // Before Android 13 there is nothing to ask for.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
     // A connected-device bridge that must stay reachable in the background is an accepted use case.
     @SuppressLint("BatteryLife")
-    private fun requestBatteryExemption() {
+    private fun requestBatteryExemption(): Boolean {
         val request = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:$packageName".toUri())
-        if (!tryStart(request)) tryStart(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        return tryStart(request) || tryStart(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
     }
 
-    private fun openAutostartSettings() {
+    private fun openAutostartSettings(): Boolean {
         val miui = Intent().setComponent(
             ComponentName(
                 "com.miui.securitycenter",
                 "com.miui.permcenter.autostart.AutoStartManagementActivity",
             ),
         )
-        if (!tryStart(miui)) openAppDetails()
+        return tryStart(miui) || openAppDetails()
     }
 
-    private fun openAppDetails() {
+    private fun openAppDetails(): Boolean =
         tryStart(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
-    }
 
     private fun openNotificationSettings() {
         val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -323,11 +333,6 @@ class MainActivity : ComponentActivity() {
     } catch (e: SecurityException) {
         Log.w(TAG, "not allowed to open $intent", e)
         false
-    }
-
-    private fun isXiaomi(): Boolean {
-        val vendors = setOf("xiaomi", "redmi", "poco")
-        return Build.MANUFACTURER.lowercase() in vendors || Build.BRAND.lowercase() in vendors
     }
 
     // endregion

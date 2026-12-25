@@ -32,11 +32,11 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import kotlin.math.roundToInt
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 /**
  * Keeps the native client connected in the background.
@@ -54,7 +54,7 @@ class BridgeService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var prefs: Prefs
     private lateinit var notifications: NotificationManager
-    private lateinit var audio: AudioManager
+    private lateinit var volume: MediaVolume
     private lateinit var headset: HeadsetControl
     private val scope = MainScope()
 
@@ -98,6 +98,16 @@ class BridgeService : Service() {
         override fun onRemoteVolume(percent: Int) {
             main.post { applyRemoteVolume(percent) }
         }
+
+        override fun onRemoteMuted(peerId: String, muted: Boolean) {
+            main.post { applyRemoteMuted(peerId, muted) }
+        }
+
+        override fun onRemoteHeadset(json: String) {
+            val settings = HeadsetSettings.fromJson(JSONObject(json))
+            // The service observes the settings, and UiFacts reports them back to the PCs.
+            main.post { if (fgsType != NOT_FOREGROUND) prefs.setHeadset(settings) }
+        }
     }
 
     private val unlockReceiver = object : BroadcastReceiver() {
@@ -131,7 +141,8 @@ class BridgeService : Service() {
         super.onCreate()
         prefs = Prefs.get(this)
         notifications = getSystemService(NotificationManager::class.java)
-        audio = getSystemService(AudioManager::class.java)
+        val audio = getSystemService(AudioManager::class.java)
+        volume = MediaVolume(audio)
         ContextCompat.registerReceiver(
             this, unlockReceiver, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED,
         )
@@ -168,12 +179,7 @@ class BridgeService : Service() {
             return START_NOT_STICKY
         }
         // Mutes first, so a newly added muted PC never plays.
-        val muted = PairedPc.mutedIdsJson(pcs)
-        if (muted != appliedMuted) {
-            NativeBridge.setMuted(muted)
-            appliedMuted = muted
-            refreshNotification(force = false)
-        }
+        applyMuted()
         val uris = PairedPc.urisJson(pcs)
         if (uris != appliedPeers) {
             NativeBridge.setPeers(uris)
@@ -278,6 +284,24 @@ class BridgeService : Service() {
         val ready = isMicType(fgsType)
         StatusHub.micForeground.value = ready
         NativeBridge.setMicState(prefs.micEnabled.value, ready)
+        // The permission may have changed without the type.
+        UiFacts.refresh()
+    }
+
+    private fun applyMuted() {
+        val muted = PairedPc.mutedIdsJson(prefs.pcs.value)
+        if (muted == appliedMuted) return
+        NativeBridge.setMuted(muted)
+        appliedMuted = muted
+        refreshNotification(force = false)
+    }
+
+    /** A PC muted or unmuted itself on the phone: the same per-PC setting as in the app. */
+    private fun applyRemoteMuted(peerId: String, muted: Boolean) {
+        if (fgsType == NOT_FOREGROUND) return
+        Log.i(TAG, "PC ${if (muted) "muted" else "unmuted"} by itself")
+        prefs.setMuted(peerId, muted)
+        applyMuted()
     }
 
     private fun revokeMic() {
@@ -407,39 +431,19 @@ class BridgeService : Service() {
 
     // region volume
 
-    private fun streamMinVolume(): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) audio.getStreamMinVolume(AudioManager.STREAM_MUSIC) else 0
-
-    /** Media (STREAM_MUSIC) volume in percent of its range; -1 if it cannot be read or changed. */
-    private fun mediaVolumePercent(): Int {
-        val min = streamMinVolume()
-        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        if (audio.isVolumeFixed || max <= min) return -1
-        val index = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-        return ((index - min) * 100f / (max - min)).roundToInt().coerceIn(0, 100)
-    }
-
     /** Reports the media volume to native (and so to every PC) when it changed. */
     private fun reportVolume() {
-        val percent = mediaVolumePercent()
+        val percent = volume.percent() ?: -1
         if (percent == reportedVolume) return
         reportedVolume = percent
         NativeBridge.setVolume(percent)
+        UiFacts.refresh()
     }
 
     /** A PC set the phone's media volume, in percent. */
     private fun applyRemoteVolume(percent: Int) {
         if (fgsType == NOT_FOREGROUND) return
-        val min = streamMinVolume()
-        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        val index = (min + (max - min) * percent.coerceIn(0, 100) / 100f).roundToInt()
-        try {
-            audio.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
-        } catch (e: SecurityException) {
-            // Do Not Disturb policy may refuse volume changes.
-            Log.w(TAG, "media volume change refused", e)
-            return
-        }
+        if (!volume.set(percent)) return
         // Settings.System is written with a delay; report the new level right away.
         reportVolume()
     }

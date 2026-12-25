@@ -67,6 +67,10 @@ class Prefs private constructor(private val sp: SharedPreferences) {
     fun setMuted(id: String, muted: Boolean) =
         storePcs(_pcs.value.map { if (it.id == id) it.copy(muted = muted) else it })
 
+    /** Mutes exactly the PCs in [ids]. */
+    @Synchronized
+    fun setMutedPcs(ids: Set<String>) = storePcs(_pcs.value.map { it.copy(muted = it.id in ids) })
+
     /** Mutes or unmutes the audio of every paired PC on the phone. */
     @Synchronized
     fun setAllMuted(muted: Boolean) = storePcs(_pcs.value.map { it.copy(muted = muted) })
@@ -162,9 +166,11 @@ object StatusHub {
 }
 
 object Native {
-    /** Loads the native library and starts its runtime; safe to call repeatedly. */
+    /** Loads the native library and starts its runtime; safe to call repeatedly. Main thread. */
     fun ensureInit(context: Context) {
-        NativeBridge.init(context.filesDir.absolutePath, deviceName(context))
+        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+        NativeBridge.init(context.filesDir.absolutePath, deviceName(context), version)
+        UiFacts.start(context)
     }
 
     /** User-visible device name ("POCO F5"), falling back to the model name. */

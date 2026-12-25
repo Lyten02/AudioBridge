@@ -1,6 +1,7 @@
 package app.audiobridge
 
 import android.view.KeyEvent
+import org.json.JSONObject
 
 /**
  * Headphone buttons → PC media control: the pure part (no Android services), unit-tested on the JVM.
@@ -39,7 +40,29 @@ data class HeadsetSettings(
     val tripleTap: TapAction = TapAction.Next,
     /** The PC to control; null = automatic (see [MediaTarget]). */
     val targetId: String? = null,
-)
+) {
+    /** The contract's `headset` object (docs/UI-CONTRACT.md). */
+    fun toJson(): JSONObject = JSONObject()
+        .put("enabled", enabled)
+        .put("single", singleEarbud)
+        .put("double", doubleTap.pref)
+        .put("triple", tripleTap.pref)
+        .put("target", targetId ?: JSONObject.NULL)
+
+    companion object {
+        /** From native code, which has validated it. */
+        fun fromJson(o: JSONObject): HeadsetSettings {
+            val d = HeadsetSettings()
+            return HeadsetSettings(
+                enabled = o.getBoolean("enabled"),
+                singleEarbud = o.getBoolean("single"),
+                doubleTap = TapAction.fromPref(o.getString("double"), d.doubleTap),
+                tripleTap = TapAction.fromPref(o.getString("triple"), d.tripleTap),
+                targetId = if (o.isNull("target")) null else o.getString("target"),
+            )
+        }
+    }
+}
 
 /** What to do with one headphone command. */
 sealed interface KeyAction {
