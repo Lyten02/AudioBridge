@@ -53,6 +53,20 @@ pub fn instance_socket() -> PathBuf {
     runtime.join("audiobridge.sock")
 }
 
+/// The UI contract socket: `$XDG_RUNTIME_DIR/audiobridge/ui.sock` (docs/UI-CONTRACT.md).
+pub fn ui_socket() -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = dev_dir() {
+        return dir.join("ui.sock");
+    }
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute());
+    match runtime {
+        Some(runtime) => runtime.join(APP_DIR).join("ui.sock"),
+        // without a login session the data dir is still per user
+        None => data_dir().join("ui.sock"),
+    }
+}
+
 /// Isolated debug identity and logs; release builds never inspect this override.
 #[cfg(debug_assertions)]
 pub fn dev_dir() -> Option<PathBuf> {

@@ -84,6 +84,8 @@ pub struct Graph {
     pub defaults: Defaults,
     /// Links by global id, including readers (which are not device nodes).
     links: BTreeMap<u32, LinkEntry>,
+    /// App names of recording streams by node id.
+    recorders: BTreeMap<u32, String>,
     /// Our loopback stream's node (`audiobridge_capture`), once in the registry.
     capture: Option<u32>,
 }
@@ -99,6 +101,10 @@ impl Graph {
         if entry.is_sink() || entry.is_source() {
             self.nodes.insert(id, entry);
         }
+    }
+
+    pub fn add_recorder(&mut self, id: u32, app: &str) {
+        self.recorders.insert(id, app.to_owned());
     }
 
     pub fn add_link(&mut self, id: u32, output: Option<&str>, input: Option<&str>) {
@@ -120,6 +126,7 @@ impl Graph {
     pub fn remove(&mut self, id: u32) -> bool {
         self.links.remove(&id);
         self.links.retain(|_, link| link.output != id && link.input != id);
+        self.recorders.remove(&id);
         if self.capture == Some(id) {
             self.capture = None;
         }
@@ -145,6 +152,20 @@ impl Graph {
         streaming && self.find_source(MIC_NODE_NAME).is_some_and(|(mic, _)| {
             self.links.values().any(|link| link.output == mic && link.active)
         })
+    }
+
+    /// Apps recording the virtual mic right now, each once. A reader behind a filter is not seen.
+    pub fn mic_users(&self) -> Vec<String> {
+        let Some((mic, _)) = self.find_source(MIC_NODE_NAME) else { return Vec::new() };
+        let mut users: Vec<String> = self
+            .links
+            .values()
+            .filter(|link| link.output == mic && link.active)
+            .filter_map(|link| self.recorders.get(&link.input).cloned())
+            .collect();
+        users.sort();
+        users.dedup();
+        users
     }
 
     /// The playback node (`Audio/Sink`, `Audio/Duplex`) named `name`. `node.name` is unique only
@@ -286,6 +307,22 @@ mod tests {
         assert!(g.mic_demand(true));
         g.remove(53); // reader node removal can precede its link removal
         assert!(!g.mic_demand(true));
+    }
+
+    #[test]
+    fn mic_users_are_the_apps_with_an_active_link() {
+        let mut g = graph();
+        g.add_recorder(51, "Discord");
+        g.add_recorder(52, "Firefox");
+        // both channels of one app, an idle reader
+        for (link, input) in [(61, "51"), (62, "51"), (63, "52")] {
+            g.add_link(link, Some("42"), Some(input));
+        }
+        g.set_link_active(61, true);
+        g.set_link_active(62, true);
+        assert_eq!(g.mic_users(), ["Discord"]);
+        g.remove(51);
+        assert!(g.mic_users().is_empty());
     }
 
     #[test]

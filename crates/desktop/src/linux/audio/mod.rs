@@ -91,6 +91,8 @@ pub struct Hooks {
     pub on_volume: Box<dyn Fn(Option<Volume>) + Send>,
     /// «Только на телефоне» state, called on change only.
     pub on_local_mute: Box<dyn Fn(LocalMuteState) + Send>,
+    /// Names of the apps recording the virtual mic, called on change only.
+    pub on_mic_users: Box<dyn Fn(Vec<String>) + Send>,
 }
 
 const RETRY: Duration = Duration::from_secs(2);
@@ -258,6 +260,7 @@ fn supervise(
         reported_volume: None,
         demand: false,
         reported_demand: None,
+        mic_users: Vec::new(),
         shutdown: false,
         local: LocalCtl::new(wake),
     };
@@ -300,6 +303,8 @@ struct Engine {
     /// Something records from the virtual mic.
     demand: bool,
     reported_demand: Option<bool>,
+    /// Who does, as last reported.
+    mic_users: Vec<String>,
     shutdown: bool,
     local: LocalCtl,
 }
@@ -311,6 +316,14 @@ impl Engine {
         self.writer.invalidate();
         local_out::connection_lost(self);
         self.report(None);
+        self.report_mic_users(Vec::new());
+    }
+
+    fn report_mic_users(&mut self, users: Vec<String>) {
+        if self.mic_users != users {
+            (self.hooks.on_mic_users)(users.clone());
+            self.mic_users = users;
+        }
     }
 
     fn report(&mut self, volume: Option<Volume>) {
@@ -788,6 +801,7 @@ impl Inner {
         engine.demand = s.graph.mic_demand(s.mic_streaming);
         let volume = s.sink.as_ref().and_then(|w| w.props.volume());
         engine.report(volume);
+        engine.report_mic_users(if engine.demand { s.graph.mic_users() } else { Vec::new() });
     }
 }
 
@@ -806,6 +820,11 @@ impl Session {
                 local_out::node_global(self, &obj, ctx);
                 let before = self.graph.nodes.len();
                 self.graph.add_node(obj.id, get("node.name"), get("node.description"), get("media.class"));
+                if get("media.class") == Some("Stream/Input/Audio") {
+                    if let Some(app) = get("application.name").or_else(|| get("node.name")) {
+                        self.graph.add_recorder(obj.id, app);
+                    }
+                }
                 if self.graph.nodes.len() != before {
                     self.globals.insert(obj.id, obj);
                 }

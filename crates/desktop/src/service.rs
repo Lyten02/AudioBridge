@@ -25,10 +25,12 @@ impl Running {
         let server = rt.block_on(Server::start(ServerConfig {
             data_dir: sh.data_dir.clone(),
             pc_name: sh.pc_name.clone(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
         })).context("starting network server")?;
         let settings = sh.settings();
         server.set_pc_audio_enabled(settings.pc_audio_enabled);
         server.set_mic_enabled(settings.mic_enabled);
+        server.set_extra(settings.pc_extra());
         let capture = server.pc_audio_capture();
         let playout = server.mic_playout();
         sh.install_server(server);
@@ -46,6 +48,8 @@ impl Running {
             on_volume: Box::new(|v| shared().set_pc_volume_state(v)),
             #[cfg(target_os = "linux")]
             on_local_mute: Box::new(|state| shared().set_local_mute_state(state)),
+            #[cfg(target_os = "linux")]
+            on_mic_users: Box::new(|users| shared().set_mic_users(users)),
         }) {
             Ok(audio) => audio,
             Err(error) => {
@@ -190,7 +194,9 @@ pub fn supervise(rt: Runtime, commands: Receiver<MainCmd>, windows: Sender<()>) 
             }
             MainCmd::Remote { generation: incoming, request } => {
                 if accepts_remote(running.is_some(), generation, incoming) {
-                    sh.apply_request(request);
+                    if let Err(error) = sh.apply_request(request) {
+                        tracing::warn!("phone request {request:?} failed: {error:#}");
+                    }
                 }
             }
             MainCmd::DefaultDevice { generation: incoming, id, kind } => {

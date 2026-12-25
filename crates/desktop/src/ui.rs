@@ -543,7 +543,9 @@ impl eframe::App for UiApp {
                 }
                 card(ui, CARD, CARD_STROKE, |ui| {
                     if switch_row(ui, AUTOSTART_TITLE, Some("Работает в фоне из трея"), settings.autostart) {
-                        sh.set_autostart(!settings.autostart);
+                        if let Err(e) = sh.set_autostart(!settings.autostart) {
+                            tracing::warn!("autostart update failed: {e:#}");
+                        }
                     }
                 });
                 footer(ui);

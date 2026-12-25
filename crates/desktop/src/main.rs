@@ -11,6 +11,7 @@
 //!   (release builds started from anywhere else copy themselves to
 //!   `%LOCALAPPDATA%\Programs\AudioBridge`, register autostart there, launch that copy and exit).
 //! * `--quit` (Linux) — ask the running instance to exit (used by the package scripts).
+//! * `ctl …` (Linux) — query and control the running instance (`ctl --help`, docs/UI-CONTRACT.md).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -38,6 +39,11 @@ mod shared;
 #[cfg_attr(target_os = "linux", path = "linux/tray.rs")]
 mod tray;
 mod ui;
+#[cfg(target_os = "linux")]
+mod ui_api;
+#[cfg(target_os = "linux")]
+#[path = "linux/ui_launch.rs"]
+mod ui_launch;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -70,6 +76,10 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    #[cfg(target_os = "linux")]
+    if args.first().is_some_and(|a| a == "ctl") {
+        return ui_api::ctl::run(&args[1..]);
     }
     #[cfg(target_os = "linux")]
     if has("--quit") {
@@ -142,28 +152,29 @@ fn run(primary: instance::Primary, background: bool, data_dir: &Path) -> Result<
         .build()
         .context("tokio runtime")?;
     let (main_tx, main_rx) = mpsc::channel();
+    let show_tray = settings.tray || cfg!(windows);
     let sh = shared::init(data_dir.to_path_buf(), paths::computer_name(), background, settings, main_tx);
+    #[cfg(target_os = "linux")]
+    if let Err(e) = ui_api::spawn(&rt) {
+        tracing::error!(component = "ui-api", phase = "start", reason = %format!("{e:#}"));
+    }
     let (window_tx, window_rx) = mpsc::channel();
     let supervisor = std::thread::Builder::new()
         .name("service-supervisor".into())
         .spawn(move || service::supervise(rt, main_rx, window_tx))
         .context("service supervisor thread")?;
-    let tray = tray::spawn().context("tray icon")?;
+    let tray = if show_tray { Some(tray::spawn().context("tray icon")?) } else { None };
     primary.listen_for_show(|| shared().show_window());
     primary.listen_for_quit(|| shared().request_exit());
     #[cfg(target_os = "linux")]
     exit_on_signals();
 
     if !background {
-        ui::run_window();
-        trim_working_set();
+        open_window();
     }
     while !sh.is_exiting() {
         match window_rx.recv() {
-            Ok(()) => {
-                ui::run_window();
-                trim_working_set();
-            }
+            Ok(()) => open_window(),
             Err(_) => break,
         }
     }
@@ -171,8 +182,23 @@ fn run(primary: instance::Primary, background: bool, data_dir: &Path) -> Result<
     tracing::info!("shutting down");
     sh.request_exit();
     let _ = supervisor.join();
-    tray.quit();
+    if let Some(tray) = tray {
+        tray.quit();
+    }
+    #[cfg(target_os = "linux")]
+    ui_api::remove_socket();
     Ok(())
+}
+
+/// Linux with `audiobridge-ui` installed: starts it and returns. Otherwise runs the built-in window until it closes.
+fn open_window() {
+    #[cfg(target_os = "linux")]
+    if ui_launch::launch() {
+        shared().unregister_window();
+        return;
+    }
+    ui::run_window();
+    trim_working_set();
 }
 
 /// SIGTERM/SIGINT/SIGHUP (logout, `kill`, Ctrl+C) run the normal shutdown, so the PipeWire
@@ -244,8 +270,12 @@ fn print_pairing(data_dir: &Path) -> Result<()> {
     } else {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         rt.block_on(async {
-            let server = Server::start(ServerConfig { data_dir: data_dir.to_path_buf(), pc_name: paths::computer_name() })
-                .await?;
+            let server = Server::start(ServerConfig {
+                data_dir: data_dir.to_path_buf(),
+                pc_name: paths::computer_name(),
+                app_version: env!("CARGO_PKG_VERSION").into(),
+            })
+            .await?;
             let mut rx = server.pairing();
             let got = tokio::time::timeout(Duration::from_secs(30), rx.wait_for(Option::is_some)).await;
             let uri = match got {

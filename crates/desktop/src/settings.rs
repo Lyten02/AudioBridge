@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use audiobridge_core::session::PcExtra;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +24,16 @@ pub struct Settings {
     /// Linux «Только на телефоне»: while PC audio goes to the phone, the PC's own speakers stay
     /// silent (AudioBridge's null sink becomes the default output). Missing in older files = off.
     pub local_mute: bool,
+    /// Linux: show the tray icon (read at start). Off for a panel that shows AudioBridge itself.
+    pub tray: bool,
+    /// The phone connected last, shown as offline while no phone is connected.
+    pub last_phone: Option<LastPhone>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastPhone {
+    pub id: String,
+    pub name: String,
 }
 
 impl Default for Settings {
@@ -36,6 +47,8 @@ impl Default for Settings {
             last_default_render: None,
             last_default_capture: None,
             local_mute: false,
+            tray: true,
+            last_phone: None,
         }
     }
 }
@@ -45,6 +58,11 @@ fn file(dir: &Path) -> PathBuf {
 }
 
 impl Settings {
+    /// The controls protocol v4 reports to the phone.
+    pub fn pc_extra(&self) -> PcExtra {
+        PcExtra { phone_only: cfg!(target_os = "linux").then_some(self.local_mute), autostart: Some(self.autostart) }
+    }
+
     /// Returns the stored settings and whether this is the first run (no file yet).
     pub fn load(dir: &Path) -> (Self, bool) {
         match std::fs::read(file(dir)) {
@@ -81,6 +99,7 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"mic_enabled":false}"#).unwrap();
         assert!(settings.service_enabled);
         assert!(!settings.mic_enabled);
+        assert!(settings.tray, "an old file keeps the icon");
     }
 
     #[test]
