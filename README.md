@@ -1,6 +1,6 @@
 # AudioBridge
 
-![AudioBridge: your phone as wireless headphones and microphone for your PC](docs/screenshots/hero.png)
+![AudioBridge: your phone as wireless headphones and microphone for your PC](docs/screenshots/heo.png)
 
 **Your phone becomes the wireless headphones and microphone of your Windows or Linux PC.**
 
