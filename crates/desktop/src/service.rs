@@ -157,14 +157,14 @@ pub fn supervise(rt: Runtime, commands: Receiver<MainCmd>, windows: Sender<()>) 
         Err(error) => {
             tracing::error!("service start failed: {error:#}");
             sh.persist_enabled(false);
-            sh.service_stopped(Some(format!("Не удалось включить AudioBridge: {error:#}")));
+            sh.service_stopped(Some(format!("Could not turn AudioBridge on: {error:#}")));
             None
         }
     };
     if sh.settings().service_enabled {
         running = start(generation);
     } else {
-        // A crash after «Выключить» was saved but before the engine undid local mute leaves the
+        // A crash after “Turn off” was saved but before the engine undid local mute leaves the
         // default on our absent sink, and no engine runs to fix it.
         #[cfg(target_os = "linux")]
         // WirePlumber may not have published the defaults yet at login: asked again in the

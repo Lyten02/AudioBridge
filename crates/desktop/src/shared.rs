@@ -86,7 +86,7 @@ pub fn init(
     let pairing = std::fs::read_to_string(data_dir.join("pairing.txt"))
         .ok()
         .and_then(|uri| PairingInfo::from_uri(&uri).ok());
-    let tip = if settings.service_enabled { "AudioBridge — Запуск…" } else { "AudioBridge — Выключено" };
+    let tip = if settings.service_enabled { "AudioBridge — Starting…" } else { "AudioBridge — Off" };
     let state = Shared {
         data_dir,
         pc_name,
@@ -247,7 +247,7 @@ impl Shared {
             *lock(&self.local_mute_state) = LocalMuteState::Off;
             lock(&self.mic_users).clear();
         }
-        self.update_tray(false, "AudioBridge — Выключено".into());
+        self.update_tray(false, "AudioBridge — Off".into());
         self.repaint();
     }
 
@@ -275,7 +275,7 @@ impl Shared {
         self.repaint();
     }
 
-    /// "Звук ПК": streams PC audio; switching it on also undoes a VB-CABLE takeover of the
+    /// "PC audio": streams PC audio; switching it on also undoes a VB-CABLE takeover of the
     /// default playback device (loopback pauses while CABLE is the default).
     pub fn set_pc_audio(&'static self, on: bool) {
         self.with_server(|s| s.set_pc_audio_enabled(on));
@@ -290,7 +290,7 @@ impl Shared {
         }
     }
 
-    /// «Только на телефоне» (Linux): the PC's speakers stay silent while its audio goes to the
+    /// “Phone only” (Linux): the PC's speakers stay silent while its audio goes to the
     /// phone. The engine applies it (see `linux/audio/local_policy.rs`).
     #[cfg(target_os = "linux")]
     pub fn set_local_mute(&self, on: bool) {
@@ -334,7 +334,7 @@ impl Shared {
         }
     }
 
-    /// One-button "Микрофон": on = the PC accepts the phone mic, the phone mic is switched on
+    /// One-button "Microphone": on = the PC accepts the phone mic, the phone mic is switched on
     /// remotely and the virtual mic becomes the default recording device; off = the PC stops
     /// accepting it and the previous recording device is restored. The phone mic itself stays
     /// on (other PCs may use it; the phone stops capturing when no PC wants it).
@@ -649,8 +649,8 @@ impl Shared {
                     *lock(&self.status) = s.clone();
                     let connected = s.state == ConnState::Connected;
                     let tip = match (&s.peer_name, connected) {
-                        (Some(p), true) => format!("AudioBridge — Подключено: {p}"),
-                        _ => "AudioBridge — Ожидание телефона".to_owned(),
+                        (Some(p), true) => format!("AudioBridge — Connected: {p}"),
+                        _ => "AudioBridge — Waiting for a phone".to_owned(),
                     };
                     let glitches = (s.mic.underruns, s.mic.lost_packets);
                     if glitches != mic_glitches {

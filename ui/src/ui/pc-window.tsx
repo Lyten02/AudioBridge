@@ -12,14 +12,14 @@ export function PcWindow({ state }: { state: UiState }) {
   return (
     <>
       <div className="columns">
-        <DeviceCard icon={deviceIcon(self)} title="Этот компьютер" subtitle={self.name}>
+        <DeviceCard icon={deviceIcon(self)} title="This computer" subtitle={self.name}>
           <DeviceVolume state={state} device={self} icon="speaker-high" />
           <div className="rows">
             <PcSwitches state={state} pc={self} />
           </div>
         </DeviceCard>
         {peers.length === 0 && (
-          <DeviceCard icon="device-mobile" title="Телефон" subtitle="Отсканируй в AudioBridge">
+          <DeviceCard icon="device-mobile" title="Phone" subtitle="Scan in AudioBridge">
             <PairingCode />
           </DeviceCard>
         )}
@@ -28,7 +28,7 @@ export function PcWindow({ state }: { state: UiState }) {
         ))}
       </div>
       {media && (
-        <section className="player" aria-label="Сейчас играет">
+        <section className="player" aria-label="Now playing">
           <MediaRow state={state} media={media} />
         </section>
       )}
@@ -53,7 +53,7 @@ function PhoneCard({ state, phone }: { state: UiState; phone: Device }) {
           <div className="rows">
             {mic !== null && (
               <SwitchRow
-                label="Микрофон"
+                label="Microphone"
                 note={micNoteOnPc(state.mic)}
                 value={mic && state.self.settings.mic !== false}
                 onChange={(on) => actions.setMicOnPc(state, phone, on)}

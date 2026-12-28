@@ -32,17 +32,17 @@ function PcSettings({ state, pc }: { state: UiState; pc: Device }) {
   const askUnpair = (): void =>
     overlays.show('unpair', (close) => (
       <>
-        <h2 className="sheet-title">Удалить {pc.name}?</h2>
+        <h2 className="sheet-title">Remove {pc.name}?</h2>
         <ActionRow
           icon="trash"
-          label="Удалить"
+          label="Remove"
           danger
           onPress={() => {
             close();
             actions.send({ cmd: 'unpair', target: pc.id });
           }}
         />
-        <ActionRow icon="x" label="Отмена" onPress={close} />
+        <ActionRow icon="x" label="Cancel" onPress={close} />
       </>
     ));
   return (
@@ -51,7 +51,7 @@ function PcSettings({ state, pc }: { state: UiState; pc: Device }) {
       {isConnected(pc) && <DeviceVolume state={state} device={pc} icon="speaker-high" />}
       <div className="rows">
         <PcSwitches state={state} pc={pc} />
-        <ActionRow icon="trash" label="Удалить компьютер" danger onPress={askUnpair} />
+        <ActionRow icon="trash" label="Remove computer" danger onPress={askUnpair} />
       </div>
     </>
   );

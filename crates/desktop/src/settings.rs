@@ -21,7 +21,7 @@ pub struct Settings {
     /// Endpoint id of the last default recording device that was not VB-CABLE, restored when the
     /// virtual mic stops being the default microphone.
     pub last_default_capture: Option<String>,
-    /// Linux «Только на телефоне»: while PC audio goes to the phone, the PC's own speakers stay
+    /// Linux “Phone only”: while PC audio goes to the phone, the PC's own speakers stay
     /// silent (AudioBridge's null sink becomes the default output). Missing in older files = off.
     pub local_mute: bool,
     /// Linux: show the tray icon (read at start). Off for a panel that shows AudioBridge itself.

@@ -32,7 +32,7 @@ pub fn set(enabled: bool) -> Result<()> {
 
 fn entry(exe: &Path) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName=AudioBridge\nComment=Звук компьютера на телефон, микрофон телефона на компьютер\nExec={} --background\nIcon=audiobridge\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
+        "[Desktop Entry]\nType=Application\nName=AudioBridge\nComment=Computer audio to the phone, phone microphone to the computer\nExec={} --background\nIcon=audiobridge\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
         quote_exec(&exe.to_string_lossy())
     )
 }

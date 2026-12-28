@@ -87,7 +87,7 @@ fn main() -> ExitCode {
     }
     let data_dir = paths::data_dir();
     if let Err(e) = std::fs::create_dir_all(&data_dir) {
-        fatal(&format!("Не удалось создать папку {}: {e}", data_dir.display()));
+        fatal(&format!("Could not create folder {}: {e}", data_dir.display()));
         return ExitCode::FAILURE;
     }
     if has("--print-pairing") {
@@ -118,7 +118,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            fatal(&format!("Не удалось запустить AudioBridge: {e}"));
+            fatal(&format!("Could not start AudioBridge: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -127,7 +127,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!("fatal: {e:#}");
-            fatal(&format!("AudioBridge остановлен из-за ошибки:\n{e:#}"));
+            fatal(&format!("AudioBridge stopped because of an error:\n{e:#}"));
             ExitCode::FAILURE
         }
     }
@@ -202,7 +202,7 @@ fn open_window() {
 }
 
 /// SIGTERM/SIGINT/SIGHUP (logout, `kill`, Ctrl+C) run the normal shutdown, so the PipeWire
-/// nodes and the default-device changes are cleaned up like on "Выход".
+/// nodes and the default-device changes are cleaned up like on "Exit".
 #[cfg(target_os = "linux")]
 fn exit_on_signals() {
     use std::os::unix::net::UnixDatagram;

@@ -54,7 +54,7 @@ export function VolumeBar({ icon, label, value, onChange, muted = false, onMute 
           className="volume-mute"
           data-press
           tabIndex={-1}
-          aria-label={`${label}: ${muted ? 'включить' : 'выключить'} звук`}
+          aria-label={`${label}: ${muted ? 'unmute' : 'mute'} sound`}
         />
       )}
     </div>

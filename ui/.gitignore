@@ -1,4 +1,14 @@
-node_modules/
-dist/
-src-tauri/target/
-src-tauri/gen/schemas/
+.gradle/
+.kotlin/
+.idea/
+build/
+/local.properties
+/tauri.settings.gradle
+
+# Written by `tauri android build`
+/app/tauri.build.gradle.kts
+/app/tauri.properties
+/app/proguard-tauri.pro
+/app/src/main/java/app/audiobridge/generated/
+/app/src/main/jniLibs/
+/app/src/main/assets/tauri.conf.json

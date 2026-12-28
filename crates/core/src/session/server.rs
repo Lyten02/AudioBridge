@@ -1,4 +1,4 @@
-//! PC side: accepts one active phone, streams PC audio, receives the phone mic.
+//! PC side: streams PC audio to up to two phones, receives the main phone's mic.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -30,8 +30,19 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const ADDR_REFRESH: Duration = Duration::from_secs(30);
 const CLOSE_REPLACED: u32 = 1;
 const CLOSE_REJECTED: u32 = 2;
-/// The server sends PC audio to exactly one phone.
-const PHONE: usize = 0;
+/// Phones that get PC audio at the same time. Slot [`MAIN`] also provides the mic and is the one
+/// the PC window shows and controls; the other slot only listens.
+const MAX_PHONES: usize = 2;
+const MAIN: usize = 0;
+
+/// What a phone in `slot` is told: a listener is never asked for its mic.
+fn toggles_for(slot: usize, mut t: Toggles) -> Toggles {
+    if slot != MAIN {
+        t.pc.mic = false;
+        t.mic_demand = false;
+    }
+    t
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Toggles {
@@ -56,6 +67,8 @@ struct ActiveConn {
     cancel: CancellationToken,
     /// Requests for this phone, written by its control loop.
     to_phone: mpsc::UnboundedSender<PhoneRequest>,
+    name: String,
+    phone: PhoneSide,
 }
 
 pub(super) struct Inner {
@@ -69,14 +82,12 @@ pub(super) struct Inner {
     toggles: watch::Sender<Toggles>,
     /// The PC's current media session (reported to the phone).
     media: watch::Sender<PcMedia>,
-    /// The connected phone (`None` without one).
-    phone: Mutex<Option<PhoneSide>>,
     /// Requests from the phone, for the app to apply.
     requests: mpsc::UnboundedSender<PcRequest>,
     pc_audio: OutgoingStream,
-    pc_audio_stats: Arc<TxStats>,
+    pc_audio_stats: [Arc<TxStats>; MAX_PHONES],
     pub(super) mic: IncomingStream,
-    active: Mutex<Option<ActiveConn>>,
+    active: Mutex<[Option<ActiveConn>; MAX_PHONES]>,
     next_id: AtomicU64,
     cancel: CancellationToken,
 }
@@ -115,12 +126,11 @@ impl Server {
             status,
             toggles: watch::channel(toggles).0,
             media: watch::channel(PcMedia::default()).0,
-            phone: Mutex::new(None),
             requests: requests_tx,
             pc_audio: OutgoingStream::new(StreamId::PcAudio, PC_AUDIO_BITRATE, PC_AUDIO_COMPLEXITY)?,
-            pc_audio_stats: Arc::new(TxStats::default()),
+            pc_audio_stats: Default::default(),
             mic: IncomingStream::new(StreamId::Mic)?,
-            active: Mutex::new(None),
+            active: Mutex::new([None, None]),
             next_id: AtomicU64::new(1),
             cancel: CancellationToken::new(),
         });
@@ -209,7 +219,7 @@ impl Server {
 
     /// Sends a remote-control request to the connected phone; `false` without a phone.
     pub fn request_phone(&self, req: PhoneRequest) -> bool {
-        match self.inner.active.lock().as_ref() {
+        match self.inner.active.lock()[MAIN].as_ref() {
             Some(a) => a.to_phone.send(req).is_ok(),
             None => false,
         }
@@ -261,11 +271,13 @@ impl Inner {
     /// Cancels all tasks and disconnects the phone.
     fn stop(&self) {
         self.cancel.cancel();
-        if let Some(active) = self.active.lock().take() {
-            active.cancel.cancel();
-            active.conn.close(VarInt::from_u32(CLOSE_SHUTDOWN), b"shutdown");
+        for (slot, entry) in self.active.lock().iter_mut().enumerate() {
+            if let Some(active) = entry.take() {
+                active.cancel.cancel();
+                active.conn.close(VarInt::from_u32(CLOSE_SHUTDOWN), b"shutdown");
+            }
+            self.pc_audio.tx.shared.set_target(slot, None, &self.pc_audio_stats[slot]);
         }
-        self.pc_audio.tx.shared.set_target(PHONE, None, &self.pc_audio_stats);
     }
 
     fn make_pairing(&self, opts: &NetOptions) -> PairingInfo {
@@ -306,10 +318,15 @@ impl Inner {
 
     fn refresh_status_toggles(&self) {
         let t = *self.toggles.borrow();
-        let connected = self.active.lock().is_some();
-        let phone = if connected { self.phone.lock().clone() } else { None };
+        let (connected, phone) = {
+            let active = self.active.lock();
+            let connected = [active[0].is_some(), active[1].is_some()];
+            (connected, active[MAIN].as_ref().map(|a| a.phone.clone()))
+        };
         let phone_ok = phone.as_ref().is_none_or(|p| p.controls.mic_allowed());
-        self.pc_audio.tx.shared.set_enabled(PHONE, connected && t.pc.audio);
+        for (slot, on) in connected.into_iter().enumerate() {
+            self.pc_audio.tx.shared.set_enabled(slot, on && t.pc.audio);
+        }
         self.status.update(|s| {
             s.pc_audio_enabled = t.pc.audio;
             s.mic_enabled = t.pc.mic && phone_ok;
@@ -325,12 +342,9 @@ impl Inner {
     /// Records a report of connection `id`, unless it was replaced meanwhile.
     fn update_phone(&self, id: u64, f: impl FnOnce(&mut PhoneSide)) {
         {
-            let active = self.active.lock();
-            if active.as_ref().is_some_and(|a| a.id == id) {
-                if let Some(phone) = self.phone.lock().as_mut() {
-                    f(phone);
-                    tracing::debug!("phone: {phone:?}");
-                }
+            if let Some(a) = self.active.lock().iter_mut().flatten().find(|a| a.id == id) {
+                f(&mut a.phone);
+                tracing::debug!("phone: {:?}", a.phone);
             }
         }
         self.refresh_status_toggles();
@@ -421,32 +435,47 @@ impl Inner {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let cancel = self.cancel.child_token();
         let (to_phone, to_phone_rx) = mpsc::unbounded_channel();
-        {
+        let remote = conn.remote_id().to_string();
+        let slot = {
             let mut active = self.active.lock();
-            if let Some(old) = active.take() {
-                tracing::info!("replacing previous phone connection");
+            // the same phone reconnecting keeps its slot, a new phone takes a free one
+            let same = active.iter().position(|a| a.as_ref().is_some_and(|a| a.phone.id == remote));
+            let Some(slot) = same.or_else(|| active.iter().position(Option::is_none)) else {
+                tracing::warn!("refusing '{}': {MAX_PHONES} phones are already connected", hs.name);
+                conn.close(VarInt::from_u32(CLOSE_REJECTED), b"full");
+                return;
+            };
+            if let Some(old) = active[slot].take() {
+                tracing::info!("replacing this phone's previous connection");
                 old.cancel.cancel();
                 old.conn.close(VarInt::from_u32(CLOSE_REPLACED), b"replaced");
             }
-            *active = Some(ActiveConn {
+            active[slot] = Some(ActiveConn {
                 id,
                 conn: conn.clone(),
                 cancel: cancel.clone(),
                 to_phone,
+                name: hs.name.clone(),
+                phone: PhoneSide { id: remote, controls: hs.phone, extra: None, info: None },
             });
-            let id = conn.remote_id().to_string();
-            *self.phone.lock() = Some(PhoneSide { id, controls: hs.phone, extra: None, info: None });
+            slot
+        };
+        tracing::info!("phone '{}' connected in slot {slot} ({}, v{}): {:?}", hs.name, conn.remote_id(), hs.version, hs.phone);
+        if slot == MAIN {
+            self.mic.slot(0).feeder.lock().reset();
         }
-        tracing::info!("phone '{}' connected ({}, v{}): {:?}", hs.name, conn.remote_id(), hs.version, hs.phone);
-        self.mic.slot(0).feeder.lock().reset();
         self.pc_audio
             .tx
             .shared
-            .set_target(PHONE, Some(conn.clone()), &self.pc_audio_stats);
+            .set_target(slot, Some(conn.clone()), &self.pc_audio_stats[slot]);
         self.status.update(|s| {
-            clear_connection_status(s);
+            if slot == MAIN {
+                clear_connection_status(s);
+            }
+            if slot == MAIN || s.state != ConnState::Connected {
+                s.peer_name = Some(hs.name);
+            }
             s.state = ConnState::Connected;
-            s.peer_name = Some(hs.name);
             s.last_error = None;
         });
         self.refresh_status_toggles();
@@ -454,25 +483,29 @@ impl Inner {
         let session =
             Session { id, version: hs.version, sent: hs.sent, send: hs.send, recv: hs.recv, to_phone: to_phone_rx };
         tokio::spawn(async move {
-            this.run_connection(&conn, session, &cancel).await;
-            let still_active = {
+            this.run_connection(slot, &conn, session, &cancel).await;
+            // `Some(name of the phone that stays)` unless this connection was already replaced
+            let remaining = {
                 let mut active = this.active.lock();
-                if active.as_ref().is_some_and(|a| a.id == id) {
-                    *active = None;
-                    *this.phone.lock() = None;
-                    true
+                if active[slot].as_ref().is_some_and(|a| a.id == id) {
+                    active[slot] = None;
+                    Some(active.iter().flatten().next().map(|a| a.name.clone()))
                 } else {
-                    false
+                    None
                 }
             };
-            if still_active {
+            if let Some(other) = remaining {
                 tracing::info!("phone disconnected: {:?}", conn.close_reason());
-                this.pc_audio.tx.shared.set_target(PHONE, None, &this.pc_audio_stats);
+                this.pc_audio.tx.shared.set_target(slot, None, &this.pc_audio_stats[slot]);
                 this.status.update(|s| {
-                    clear_connection_status(s);
-                    s.peer_name = None;
-                    if s.state == ConnState::Connected {
+                    if slot == MAIN {
+                        clear_connection_status(s);
+                    }
+                    if other.is_none() && s.state == ConnState::Connected {
                         s.state = ConnState::WaitingForPeer;
+                    }
+                    if slot == MAIN || other.is_none() {
+                        s.peer_name = other;
                     }
                 });
                 this.refresh_status_toggles();
@@ -481,9 +514,9 @@ impl Inner {
         });
     }
 
-    async fn run_connection(&self, conn: &Connection, session: Session, cancel: &CancellationToken) {
+    async fn run_connection(&self, slot: usize, conn: &Connection, session: Session, cancel: &CancellationToken) {
         let media = Media {
-            tx: &self.pc_audio_stats,
+            tx: &self.pc_audio_stats[slot],
             out_dir: Dir::PcAudio,
             rx: self.mic.slot(0),
             in_stream: StreamId::Mic,
@@ -491,20 +524,30 @@ impl Inner {
             activity: None,
             rx_started: Default::default(),
         };
+        // a listener must not overwrite the main phone's statistics, nor feed the mic
+        let unused = StatusCell::Single(Arc::new(watch::channel(Status::new()).0));
+        let status = if slot == MAIN { &self.status } else { &unused };
+        let receive = async {
+            if slot == MAIN {
+                recv_media(conn, &media, status).await
+            } else {
+                while conn.read_datagram().await.is_ok() {}
+            }
+        };
         tokio::select! {
             _ = cancel.cancelled() => {}
             _ = conn.closed() => {}
-            r = self.control_loop(session) => {
+            r = self.control_loop(slot, session) => {
                 if let Err(err) = r {
                     tracing::debug!("control stream ended: {err:#}");
                 }
             }
-            _ = recv_media(conn, &media, &self.status) => {}
-            _ = stats_loop(conn, &media, &self.status) => {}
+            _ = receive => {}
+            _ = stats_loop(conn, &media, status) => {}
         }
     }
 
-    async fn control_loop(&self, session: Session) -> Result<()> {
+    async fn control_loop(&self, slot: usize, session: Session) -> Result<()> {
         let Session { id, version, mut sent, mut send, recv, mut to_phone } = session;
         let mut incoming = spawn_control_reader(recv, version);
         if version >= 4 {
@@ -526,7 +569,7 @@ impl Inner {
                     Some(ControlMsg::PhoneState(phone)) => self.update_phone(id, |p| p.controls = phone),
                     Some(ControlMsg::PhoneExtra(extra)) => self.update_phone(id, |p| p.extra = Some(extra)),
                     Some(ControlMsg::Info(info)) => self.update_phone(id, |p| p.info = Some(info)),
-                    Some(ControlMsg::SetPc(req)) => {
+                    Some(ControlMsg::SetPc(req)) if slot == MAIN || matches!(req, PcRequest::Media(_)) => {
                         tracing::info!("phone request: {req:?}");
                         let _ = self.requests.send(req);
                     }
@@ -537,7 +580,7 @@ impl Inner {
                 }
                 r = toggles_rx.changed() => {
                     r?;
-                    let t = *toggles_rx.borrow_and_update();
+                    let t = toggles_for(slot, *toggles_rx.borrow_and_update());
                     if t.pc != sent.pc {
                         ControlMsg::PcState(t.pc).write_to(&mut send).await?;
                     }

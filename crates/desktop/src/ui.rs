@@ -53,13 +53,13 @@ const VB_CABLE_URL: &str = "https://vb-audio.com/Cable/";
 const REPO_URL: &str = "https://github.com/Lyten02/AudioBridge";
 
 #[cfg(windows)]
-const AUTOSTART_TITLE: &str = "Запускать вместе с Windows";
+const AUTOSTART_TITLE: &str = "Start with Windows";
 #[cfg(target_os = "linux")]
-const AUTOSTART_TITLE: &str = "Запускать при входе в систему";
+const AUTOSTART_TITLE: &str = "Start at login";
 #[cfg(windows)]
-const MIC_DEFAULT_HINT: &str = "CABLE Output — основной микрофон Windows";
+const MIC_DEFAULT_HINT: &str = "CABLE Output is the default Windows microphone";
 #[cfg(target_os = "linux")]
-const MIC_DEFAULT_HINT: &str = "«AudioBridge: микрофон телефона» — микрофон по умолчанию";
+const MIC_DEFAULT_HINT: &str = "“AudioBridge: phone microphone” is the default microphone";
 /// Wayland app id / X11 class: lets compositor rules (e.g. Hyprland `float`) match the window.
 #[cfg(target_os = "linux")]
 const APP_ID: &str = "audiobridge";
@@ -68,7 +68,7 @@ const PAD: f32 = 16.0;
 const GAP: f32 = 12.0;
 const TILE_H: f32 = 148.0;
 
-/// «Только на телефоне» row (Linux local mute).
+/// “Phone only” row (Linux local mute).
 #[cfg(target_os = "linux")]
 #[path = "linux/ui_local_mute.rs"]
 mod local_mute;
@@ -91,7 +91,7 @@ pub fn run_window() {
         // Wayland: with vsync, EGL's swap waits for the compositor's frame callback, and
         // compositors send none to a window on a hidden workspace. The UI thread then stops
         // answering compositor pings (Hyprland offers to kill the "not responding" app with
-        // SIGKILL) and cannot exit on SIGTERM/"Выход" until the window is shown again. The UI
+        // SIGKILL) and cannot exit on SIGTERM/"Exit" until the window is shown again. The UI
         // repaints only on changes (every 40 ms at most while streaming), so it needs no vsync.
         #[cfg(target_os = "linux")]
         glow_options: eframe::egui_glow::GlowConfiguration { vsync: false, ..Default::default() },
@@ -243,27 +243,27 @@ fn semibold(size: f32) -> FontId {
 
 fn path_label(p: PathKind) -> &'static str {
     match p {
-        PathKind::Lan => "Локальная сеть",
+        PathKind::Lan => "Local network",
         PathKind::Tailscale => "Tailscale",
-        PathKind::Direct => "Напрямую через интернет",
-        PathKind::Relay => "Через relay",
+        PathKind::Direct => "Direct over the internet",
+        PathKind::Relay => "Via relay",
     }
 }
 
 fn status_line(s: &Status) -> (String, Color32) {
     match s.state {
         ConnState::Connected => {
-            let mut t = String::from("Подключено");
+            let mut t = String::from("Connected");
             if let Some(rtt) = s.rtt_ms {
-                t.push_str(&format!(" · {rtt:.0} мс"));
+                t.push_str(&format!(" · {rtt:.0} ms"));
             }
             (t, GREEN)
         }
-        ConnState::WaitingForPeer => ("Ожидание телефона".into(), AMBER),
-        ConnState::Starting => ("Запуск…".into(), MUTED),
-        ConnState::Connecting => ("Подключение…".into(), AMBER),
-        ConnState::Reconnecting => ("Переподключение…".into(), AMBER),
-        ConnState::Stopped => ("Остановлено".into(), RED),
+        ConnState::WaitingForPeer => ("Waiting for a phone".into(), AMBER),
+        ConnState::Starting => ("Starting…".into(), MUTED),
+        ConnState::Connecting => ("Connecting…".into(), AMBER),
+        ConnState::Reconnecting => ("Reconnecting…".into(), AMBER),
+        ConnState::Stopped => ("Stopped".into(), RED),
     }
 }
 
@@ -525,13 +525,13 @@ impl eframe::App for UiApp {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = GAP;
                 hero(ui, &status, live, settings.service_enabled);
-                let label = if settings.service_enabled { "Выключить AudioBridge" } else { "Включить AudioBridge" };
+                let label = if settings.service_enabled { "Turn AudioBridge off" } else { "Turn AudioBridge on" };
                 if wide_button(ui, label, None) {
                     sh.set_enabled(!settings.service_enabled);
                 }
                 if !settings.service_enabled {
                     card(ui, CARD, CARD_STROKE, |ui| {
-                        ui.label("Выключено. Телефон отключён; настройки сохранены.");
+                        ui.label("Off. Phone disconnected; settings are kept.");
                         if let Some(error) = &status.last_error {
                             ui.colored_label(RED, error);
                         }
@@ -544,12 +544,12 @@ impl eframe::App for UiApp {
                 } else {
                     warnings(ui, &devices, &settings);
                     connected_cards(ui, &status, &settings, &devices, &mut self.volume_edit);
-                    if wide_button(ui, "Показать QR-код", Some(icon_qr)) {
+                    if wide_button(ui, "Show QR code", Some(icon_qr)) {
                         self.show_qr = true;
                     }
                 }
                 card(ui, CARD, CARD_STROKE, |ui| {
-                    if switch_row(ui, AUTOSTART_TITLE, Some("Работает в фоне из трея"), settings.autostart) {
+                    if switch_row(ui, AUTOSTART_TITLE, Some("Runs in the background from the tray"), settings.autostart) {
                         if let Err(e) = sh.set_autostart(!settings.autostart) {
                             tracing::warn!("autostart update failed: {e:#}");
                         }
@@ -573,7 +573,7 @@ fn hero(ui: &mut Ui, status: &Status, live: bool, enabled: bool) {
 
     let x = logo.right() + 14.0;
     p.text(pos2(x, rect.center().y - 12.0), Align2::LEFT_CENTER, "AudioBridge", semibold(22.0), Color32::WHITE);
-    let (text, color) = if enabled { status_line(status) } else { ("Выключено".into(), MUTED) };
+    let (text, color) = if enabled { status_line(status) } else { ("Off".into(), MUTED) };
     let dot = pos2(x + 5.0, rect.center().y + 15.0);
     p.circle_filled(dot, 7.0, Color32::from_black_alpha(60));
     p.circle_filled(dot, 4.0, color);
@@ -642,13 +642,13 @@ fn connected_cards(
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                let name = status.peer_name.as_deref().unwrap_or("Телефон");
+                let name = status.peer_name.as_deref().unwrap_or("Phone");
                 ui.label(RichText::new(name).font(semibold(16.5)).color(TEXT));
-                let path = status.path.map_or("Подключено", path_label);
+                let path = status.path.map_or("Connected", path_label);
                 ui.label(RichText::new(path).size(12.5).color(MUTED));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let galley = ui.painter().layout_no_wrap("В сети".into(), FontId::proportional(12.5), GREEN);
+                let galley = ui.painter().layout_no_wrap("Online".into(), FontId::proportional(12.5), GREEN);
                 let (pill, _) = ui.allocate_exact_size(vec2(galley.size().x + 30.0, 26.0), Sense::hover());
                 let p = ui.painter();
                 p.rect_filled(pill, CornerRadius::same(13), GREEN.gamma_multiply(0.12));
@@ -660,29 +660,29 @@ fn connected_cards(
 
     // the two streams
     let (pc_state, pc_color) = if devices.default_is_cable {
-        ("Пауза: вывод в CABLE", AMBER)
+        ("Paused: output goes to CABLE", AMBER)
     } else if !settings.pc_audio_enabled {
-        ("Выключено", MUTED)
+        ("Off", MUTED)
     } else if status.pc_audio.active {
-        ("Передаётся", GREEN)
+        ("Streaming", GREEN)
     } else {
-        ("Тишина", MUTED)
+        ("Silence", MUTED)
     };
     let phone = status.phone;
     let (mic_state, mic_color) = if devices.cable_render_id.is_none() {
-        ("Нужен VB-CABLE", AMBER)
+        ("VB-CABLE required", AMBER)
     } else if !settings.mic_enabled {
-        ("Выключено", MUTED)
+        ("Off", MUTED)
     } else if phone.is_some_and(|p| !p.mic) {
-        ("Выключен на телефоне", AMBER)
+        ("Off on the phone", AMBER)
     } else if phone.is_some_and(|p| !p.mic_ready) {
-        ("Откройте приложение на телефоне", AMBER)
+        ("Open the app on the phone", AMBER)
     } else if status.mic.active {
-        ("Передаётся", GREEN)
+        ("Streaming", GREEN)
     } else if status.mic_demanded {
-        ("Запрошен", AMBER)
+        ("Requested", AMBER)
     } else {
-        ("Ждёт запись", MUTED)
+        ("Waiting for recording", MUTED)
     };
     let width = ui.available_width();
     let (row, _) = ui.allocate_exact_size(vec2(width, TILE_H), Sense::hover());
@@ -690,8 +690,8 @@ fn connected_cards(
     let left = Rect::from_min_size(row.min, vec2(half, TILE_H));
     let right = Rect::from_min_size(pos2(row.left() + half + GAP, row.top()), vec2(half, TILE_H));
     let pc = TileSpec {
-        title: "Звук ПК",
-        route: "Компьютер → телефон",
+        title: "PC audio",
+        route: "Computer → phone",
         state: pc_state,
         state_color: pc_color,
         on: settings.pc_audio_enabled,
@@ -702,8 +702,8 @@ fn connected_cards(
         sh.set_pc_audio(!settings.pc_audio_enabled);
     }
     let mic = TileSpec {
-        title: "Микрофон",
-        route: "Телефон → компьютер",
+        title: "Microphone",
+        route: "Phone → computer",
         state: mic_state,
         state_color: mic_color,
         on: settings.mic_enabled,
@@ -723,9 +723,9 @@ fn connected_cards(
         // the playout buffer lives on the receiving side; here: link, outgoing rate and codec
         let kbps: f32 = [&status.pc_audio, &status.mic].into_iter().filter(|s| s.active).map(|s| s.kbps).sum();
         let cols: [(&str, String); 3] = [
-            ("Пинг", status.rtt_ms.map_or("—".into(), |r| format!("{r:.0} мс"))),
-            ("Поток", if kbps > 0.0 { format!("{kbps:.0} кбит/с") } else { "—".into() }),
-            ("Кодек", "Opus 48 кГц".into()),
+            ("Ping", status.rtt_ms.map_or("—".into(), |r| format!("{r:.0} ms"))),
+            ("Stream", if kbps > 0.0 { format!("{kbps:.0} kbit/s") } else { "—".into() }),
+            ("Codec", "Opus 48 kHz".into()),
         ];
         ui.columns(3, |cols_ui| {
             for (ui, (title, value)) in cols_ui.iter_mut().zip(cols) {
@@ -750,12 +750,12 @@ struct VolumeEdit {
 fn controls_card(ui: &mut Ui, status: &Status, devices: &DeviceSummary, edit: &mut VolumeEdit) {
     let sh = shared();
     card(ui, CARD, CARD_STROKE, |ui| {
-        ui.label(RichText::new("Управление").font(semibold(15.5)).color(TEXT));
+        ui.label(RichText::new("Controls").font(semibold(15.5)).color(TEXT));
 
         let pc_volume = status.pc.volume;
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(RichText::new("Громкость компьютера").size(14.5).color(TEXT));
+            ui.label(RichText::new("Computer volume").size(14.5).color(TEXT));
             ui.horizontal(|ui| {
                 let muted = pc_volume.is_some_and(|v| v.muted);
                 if mute_button(ui, pc_volume.is_some(), muted) {
@@ -772,10 +772,10 @@ fn controls_card(ui: &mut Ui, status: &Status, devices: &DeviceSummary, edit: &m
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Громкость телефона").size(14.5).color(TEXT));
+                        ui.label(RichText::new("Phone volume").size(14.5).color(TEXT));
                         if phone.volume.is_none() {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new("нет данных").size(12.5).color(MUTED));
+                                ui.label(RichText::new("no data").size(12.5).color(MUTED));
                             });
                         }
                     });
@@ -788,11 +788,11 @@ fn controls_card(ui: &mut Ui, status: &Status, devices: &DeviceSummary, edit: &m
                     }
                 });
                 let sub = if phone.mic_ready {
-                    "Переключатель микрофона на телефоне"
+                    "Microphone switch on the phone"
                 } else {
-                    "Откройте AudioBridge на телефоне один раз: без этого Android не даёт записывать в фоне"
+                    "Open AudioBridge on the phone once; Android blocks background recording until then"
                 };
-                if switch_row(ui, "Микрофон телефона", Some(sub), phone.mic) {
+                if switch_row(ui, "Phone microphone", Some(sub), phone.mic) {
                     sh.set_phone_mic(!phone.mic);
                 }
             }
@@ -801,8 +801,8 @@ fn controls_card(ui: &mut Ui, status: &Status, devices: &DeviceSummary, edit: &m
 
         let on = devices.default_capture_is_cable;
         let has_cable = devices.cable_capture_id.is_some();
-        let sub = if has_cable { MIC_DEFAULT_HINT } else { "Нужен VB-CABLE" };
-        if switch_row(ui, "Микрофон по умолчанию", Some(sub), on) && has_cable {
+        let sub = if has_cable { MIC_DEFAULT_HINT } else { "VB-CABLE required" };
+        if switch_row(ui, "Default microphone", Some(sub), on) && has_cable {
             sh.set_mic_default(!on);
         }
     });
@@ -889,7 +889,7 @@ impl UiApp {
         let ctx = ui.ctx().clone();
         card(ui, CARD, CARD_STROKE, |ui| {
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("Подключите телефон").font(semibold(18.0)).color(TEXT));
+                ui.label(RichText::new("Connect a phone").font(semibold(18.0)).color(TEXT));
                 ui.add_space(2.0);
                 let side = 228.0;
                 let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
@@ -910,9 +910,9 @@ impl UiApp {
             });
             ui.add_space(10.0);
             let steps = [
-                "Установите AudioBridge на Android",
-                "Нажмите «Добавить компьютер»",
-                "Наведите камеру на этот QR-код",
+                "Install AudioBridge on Android",
+                "Tap “Add computer”",
+                "Point the camera at this QR code",
             ];
             for (i, step) in steps.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -926,7 +926,7 @@ impl UiApp {
             }
             ui.add_space(4.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(format!("Этот компьютер: {}", shared().pc_name)).size(12.5).color(MUTED));
+                ui.label(RichText::new(format!("This computer: {}", shared().pc_name)).size(12.5).color(MUTED));
                 if !connected {
                     if let Some(err) = &status.last_error {
                         ui.label(RichText::new(err).size(12.0).color(RED));
@@ -935,7 +935,7 @@ impl UiApp {
             });
             if connected {
                 ui.add_space(4.0);
-                if wide_button(ui, "Назад", None) {
+                if wide_button(ui, "Back", None) {
                     self.show_qr = false;
                 }
             }
@@ -945,7 +945,7 @@ impl UiApp {
 
 fn footer(ui: &mut Ui) {
     ui.vertical_centered(|ui| {
-        let text = format!("v{} · open source на GitHub", env!("CARGO_PKG_VERSION"));
+        let text = format!("v{} · open source on GitHub", env!("CARGO_PKG_VERSION"));
         if ui.link(RichText::new(text).size(12.0).color(MUTED)).clicked() {
             open_url(REPO_URL);
         }
@@ -956,23 +956,23 @@ fn warnings(ui: &mut Ui, devices: &DeviceSummary, settings: &Settings) {
     let sh = shared();
     if devices.default_is_cable {
         card(ui, WARN_BG, WARN_STROKE, |ui| {
-            ui.label(RichText::new("Звук выводится в CABLE Input").font(semibold(15.0)).color(AMBER));
+            ui.label(RichText::new("Sound is going to CABLE Input").font(semibold(15.0)).color(AMBER));
             ui.label(
                 RichText::new(
-                    "Устройство вывода по умолчанию — виртуальный кабель, поэтому звук компьютера попадёт в микрофон. Передача на телефон приостановлена.",
+                    "The default output is the virtual cable, so computer audio would end up in the microphone. Streaming to the phone is paused.",
                 )
                 .size(13.0)
                 .color(TEXT),
             );
             match devices.render_restore_candidate(settings.last_default_render.as_deref()) {
                 Some(target) => {
-                    if ui.button(RichText::new(format!("Вернуть «{}»", target.name)).size(13.5)).clicked() {
+                    if ui.button(RichText::new(format!("Restore “{}”", target.name)).size(13.5)).clicked() {
                         sh.restore_default_render(target.id.clone());
                     }
                 }
                 None => {
                     ui.label(
-                        RichText::new("Выберите динамики в Параметрах звука Windows.").size(12.5).color(MUTED),
+                        RichText::new("Choose your speakers in Windows Sound settings.").size(12.5).color(MUTED),
                     );
                 }
             }
@@ -982,16 +982,16 @@ fn warnings(ui: &mut Ui, devices: &DeviceSummary, settings: &Settings) {
     if devices.cable_render_id.is_none() {
         let state = sh.cable_install_state();
         card(ui, WARN_BG, WARN_STROKE, |ui| {
-            ui.label(RichText::new("VB-CABLE не установлен").font(semibold(15.0)).color(AMBER));
+            ui.label(RichText::new("VB-CABLE is not installed").font(semibold(15.0)).color(AMBER));
             ui.label(
-                RichText::new("Без него микрофон телефона недоступен на компьютере. Драйвер бесплатный.")
+                RichText::new("Without it the phone mic is unavailable on the computer. The driver is free.")
                     .size(13.0)
                     .color(TEXT),
             );
             let progress = match &state {
-                InstallState::Downloading => Some("Загрузка VB-CABLE…"),
-                InstallState::Extracting => Some("Распаковка…"),
-                InstallState::Installing => Some("Нажмите «Install Driver» в окне установщика"),
+                InstallState::Downloading => Some("Downloading VB-CABLE…"),
+                InstallState::Extracting => Some("Unpacking…"),
+                InstallState::Installing => Some("Click “Install Driver” in the installer window"),
                 InstallState::Idle | InstallState::Failed(_) => None,
             };
             match progress {
@@ -1003,17 +1003,17 @@ fn warnings(ui: &mut Ui, devices: &DeviceSummary, settings: &Settings) {
                 }
                 None => {
                     ui.horizontal(|ui| {
-                        if ui.button(RichText::new("Установить VB-CABLE").size(13.5)).clicked() {
+                        if ui.button(RichText::new("Install VB-CABLE").size(13.5)).clicked() {
                             cable_install::start();
                         }
-                        if ui.link(RichText::new("Сайт VB-Audio").size(12.5).color(LINK)).clicked() {
+                        if ui.link(RichText::new("VB-Audio website").size(12.5).color(LINK)).clicked() {
                             open_url(VB_CABLE_URL);
                         }
                     });
                 }
             }
             if let InstallState::Failed(err) = &state {
-                ui.label(RichText::new(format!("Не удалось: {err}")).size(12.0).color(RED));
+                ui.label(RichText::new(format!("Failed: {err}")).size(12.0).color(RED));
             }
         });
     }

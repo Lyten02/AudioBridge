@@ -1,4 +1,4 @@
-//! Pure decision core of the Linux «Только на телефоне» mode (local mute): when AudioBridge's own
+//! Pure decision core of the Linux “Phone only” mode (local mute): when AudioBridge's own
 //! null sink `audiobridge_out` exists and is the configured default sink. No I/O; time comes in.
 //! Invariants:
 //! - active only while local_mute && service && pc_audio && connected (plus a 3 s grace after the
@@ -95,7 +95,7 @@ pub enum Action {
 pub enum LocalMuteState {
     #[default]
     Off,
-    /// Switched on, waiting for the phone / «Звук ПК».
+    /// Switched on, waiting for the phone / “PC audio”.
     Waiting,
     /// Taking over the output: not confirmed yet, the speakers may still play.
     Engaging,

@@ -41,7 +41,7 @@ export function Menu({ anchor, closing, onClose, onClosed, children }: MenuProps
 
   return (
     <>
-      <button type="button" className="menu-outside" tabIndex={-1} aria-label="Закрыть" onClick={onClose} />
+      <button type="button" className="menu-outside" tabIndex={-1} aria-label="Close" onClick={onClose} />
       <div className="menu" role="menu" ref={menu} onKeyDown={onKey}>
         {children}
       </div>

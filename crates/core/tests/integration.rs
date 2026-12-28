@@ -949,3 +949,18 @@ async fn reconnects_after_server_restart() {
     hub.shutdown().await;
     server.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_phones_stay_connected_at_once() {
+    let (pc, a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let server = start_server(pc.path(), "pc", NetOptions::local_only()).await;
+    let pairing = server.pairing().borrow().clone().unwrap();
+    let id = pairing.peer_id();
+    let first = start_hub(a.path(), vec![pairing.clone()]).await;
+    wait_for(&mut first.status(), Duration::from_secs(20), "first phone", |h| connected(h, &id)).await;
+    let second = start_hub(b.path(), vec![pairing]).await;
+    wait_for(&mut second.status(), Duration::from_secs(20), "second phone", |h| connected(h, &id)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert!(connected(&first.status().borrow(), &id));
+    assert!(connected(&second.status().borrow(), &id));
+}

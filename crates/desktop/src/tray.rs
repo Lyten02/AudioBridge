@@ -224,15 +224,15 @@ unsafe fn show_menu(hwnd: HWND) {
     let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, w!("Открыть"));
-        let label = if s.service_enabled { w!("Выключить AudioBridge") } else { w!("Включить AudioBridge") };
+        let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, w!("Open"));
+        let label = if s.service_enabled { w!("Turn AudioBridge off") } else { w!("Turn AudioBridge on") };
         let _ = AppendMenuW(menu, MF_STRING, ID_ENABLED, label);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let disabled = if s.service_enabled { MF_STRING } else { MF_STRING | MF_GRAYED };
-        let _ = AppendMenuW(menu, disabled | check(s.pc_audio_enabled), ID_PC, w!("Звук компьютера"));
-        let _ = AppendMenuW(menu, disabled | check(s.mic_enabled), ID_MIC, w!("Микрофон"));
+        let _ = AppendMenuW(menu, disabled | check(s.pc_audio_enabled), ID_PC, w!("Computer audio"));
+        let _ = AppendMenuW(menu, disabled | check(s.mic_enabled), ID_MIC, w!("Microphone"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Выход"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Exit"));
         let _ = SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);

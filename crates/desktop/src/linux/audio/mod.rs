@@ -1,7 +1,7 @@
 //! Audio engine (Linux): one thread runs a PipeWire main loop. It keeps the virtual microphone
 //! node alive, captures the default sink's monitor while the phone wants PC audio, follows the
 //! PC output's volume (the default sink: while local mute holds, our `audiobridge_out`), scales
-//! the phone's stream by it (`volume::capture_gain`), runs the «Только на телефоне» mode (`local_out` +
+//! the phone's stream by it (`volume::capture_gain`), runs the “Phone only” mode (`local_out` +
 //! `local_policy`), and reports devices, mic demand, volume and that mode through [`Hooks`].
 //! Every input is an event (registry, metadata, params, stream states, commands); nothing is
 //! polled.
@@ -51,7 +51,7 @@ pub const MIC_NODE_NAME: &str = "audiobridge_mic";
 /// The loopback stream that captures the default sink's monitor for the phone.
 pub const CAPTURE_NODE_NAME: &str = "audiobridge_capture";
 /// What mixers and apps show for it.
-pub const MIC_NODE_DESCRIPTION: &str = "AudioBridge: микрофон телефона";
+pub const MIC_NODE_DESCRIPTION: &str = "AudioBridge: phone microphone";
 
 /// What the session wants from the audio side, derived from `Status`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,7 +59,7 @@ pub struct Desired {
     pub connected: bool,
     pub pc_audio: bool,
     pub mic_active: bool,
-    /// Settings: «Только на телефоне» (PC audio goes to the phone only, the speakers stay silent).
+    /// Settings: “Phone only” (PC audio goes to the phone only, the speakers stay silent).
     pub local_mute: bool,
 }
 
@@ -89,7 +89,7 @@ pub struct Hooks {
     pub on_demand: Box<dyn Fn(bool) + Send>,
     /// Default playback device volume, called on change only (`None` without a default device).
     pub on_volume: Box<dyn Fn(Option<Volume>) + Send>,
-    /// «Только на телефоне» state, called on change only.
+    /// “Phone only” state, called on change only.
     pub on_local_mute: Box<dyn Fn(LocalMuteState) + Send>,
     /// Names of the apps recording the virtual mic, called on change only.
     pub on_mic_users: Box<dyn Fn(Vec<String>) + Send>,
@@ -113,7 +113,7 @@ pub fn set_default_endpoint(id: &str, kind: DefaultKind) -> Result<()> {
     oneshot::set_default(id, kind)
 }
 
-/// Crash recovery of «Только на телефоне» while the engine is down: if the configured default
+/// Crash recovery of “Phone only” while the engine is down: if the configured default
 /// sink still names our (absent) `audiobridge_out`, point it at a real sink (`remembered` first)
 /// or clear it. A configured default that isn't ours is never touched. One attempt; returns
 /// false when the defaults couldn't be read (no `default` metadata yet, PipeWire not answering).

@@ -126,7 +126,7 @@ impl Capture {
                 // drag, an old build): the phone must get the PC audio at unity gain.
                 "state.restore-props" => "false",
                 *pw::keys::NODE_NAME => CAPTURE_NODE_NAME,
-                *pw::keys::NODE_DESCRIPTION => "AudioBridge: звук компьютера → телефон",
+                *pw::keys::NODE_DESCRIPTION => "AudioBridge: computer audio → phone",
                 *pw::keys::NODE_LATENCY => LATENCY,
                 *pw::keys::APP_NAME => "AudioBridge",
             },

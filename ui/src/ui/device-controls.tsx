@@ -19,7 +19,7 @@ interface DeviceVolumeProps {
 }
 
 /** Nothing when the device does not let its volume be changed. */
-export function DeviceVolume({ state, device, icon, label = 'Громкость' }: DeviceVolumeProps) {
+export function DeviceVolume({ state, device, icon, label = 'Volume' }: DeviceVolumeProps) {
   const { actions } = useApp();
   const volume = shown(device, 'volume');
   if (volume === null) return null;
@@ -58,18 +58,18 @@ export function PcSwitches({ state, pc }: { state: UiState; pc: Device }) {
     <>
       {audio !== null && (
         <SwitchRow
-          label="Звук на телефон"
+          label="Sound to phone"
           icon={onPhone ? 'headphones' : undefined}
-          note={!onPhone && state.pcAudio.state === 'blocked' ? 'Нет доступа к звуку' : undefined}
+          note={!onPhone && state.pcAudio.state === 'blocked' ? 'No access to audio' : undefined}
           value={onPhone ? soundFrom(state, pc) : audio}
           onChange={setAudio}
         />
       )}
-      {row('phoneOnly', 'Только на телефоне', 'speaker-slash')}
+      {row('phoneOnly', 'Phone only', 'speaker-slash')}
       {/* In the PC window one switch, beside the phone, stands for both ends (Actions.setMicOnPc). */}
-      {onPhone && row('mic', 'Принимать микрофон', 'microphone')}
-      {row('micDefault', 'Основной микрофон', 'star')}
-      {row('autostart', 'Автозапуск', 'rocket-launch')}
+      {onPhone && row('mic', 'Accept microphone', 'microphone')}
+      {row('micDefault', 'Default microphone', 'star')}
+      {row('autostart', 'Autostart', 'rocket-launch')}
     </>
   );
 }
@@ -82,25 +82,25 @@ export function HeadsetControls({ state, phone, headset }: { state: UiState; pho
   const onPhone = state.self.kind === 'phone';
   const set = (change: Partial<Headset>): void => actions.set(state, phone, 'headset', { ...headset, ...change });
   const pcs = [
-    { value: null, label: 'Автоматически' },
+    { value: null, label: 'Automatic' },
     ...state.peers.map((pc) => ({ value: pc.id, label: pc.name })),
   ];
   return (
     <>
-      <SwitchRow label="Кнопки наушников" value={headset.enabled} onChange={(enabled) => set({ enabled })} />
+      <SwitchRow label="Headphone buttons" value={headset.enabled} onChange={(enabled) => set({ enabled })} />
       <div className={headset.enabled ? undefined : 'disabled'} inert={!headset.enabled}>
-        <SwitchRow label="Один наушник" value={headset.single} onChange={(single) => set({ single })} />
+        <SwitchRow label="Single earbud" value={headset.single} onChange={(single) => set({ single })} />
         {headset.single && (
           <>
             <ChoiceRow
-              label="2 касания"
+              label="Double tap"
               value={headset.double}
               choices={TAPS}
               menu={!onPhone}
               onChange={(double) => set({ double })}
             />
             <ChoiceRow
-              label="3 касания"
+              label="Triple tap"
               value={headset.triple}
               choices={TAPS}
               menu={!onPhone}
@@ -111,7 +111,7 @@ export function HeadsetControls({ state, phone, headset }: { state: UiState; pho
         {/* Only the phone knows all its PCs. */}
         {onPhone && (
           <ChoiceRow
-            label="Какой компьютер"
+            label="Which computer"
             value={headset.target}
             choices={pcs}
             menu={false}
@@ -134,14 +134,14 @@ export function MediaRow({ state, media }: { state: UiState; media: Media }) {
         <div className="media-title">{media.title || media.app}</div>
         {media.artist && <div className="caption">{media.artist}</div>}
       </div>
-      <RoundButton icon="skip-back-fill" label="Предыдущий трек" onPress={press('previous')} />
+      <RoundButton icon="skip-back-fill" label="Previous track" onPress={press('previous')} />
       <RoundButton
         icon={media.playing ? 'pause-fill' : 'play-fill'}
-        label={media.playing ? 'Пауза' : 'Играть'}
+        label={media.playing ? 'Pause' : 'Play'}
         filled
         onPress={press('playPause')}
       />
-      <RoundButton icon="skip-forward-fill" label="Следующий трек" onPress={press('next')} />
+      <RoundButton icon="skip-forward-fill" label="Next track" onPress={press('next')} />
     </div>
   );
 }

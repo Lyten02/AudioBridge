@@ -377,7 +377,7 @@ mod tests {
     #[test]
     fn our_null_sink_is_never_a_restore_candidate_but_marks_the_default() {
         let mut g = graph();
-        g.add_node(44, Some(LOCAL_SINK_NAME), Some("AudioBridge: только телефон"), Some("Audio/Sink"));
+        g.add_node(44, Some(LOCAL_SINK_NAME), Some("AudioBridge: phone only"), Some("Audio/Sink"));
         g.add_node(45, Some("alsa_output.hdmi"), Some("Monitor"), Some("Audio/Sink"));
         g.defaults.apply("default.configured.audio.sink", Some(&node_name_json(LOCAL_SINK_NAME)));
         g.defaults.apply("default.audio.sink", Some(&node_name_json(LOCAL_SINK_NAME)));

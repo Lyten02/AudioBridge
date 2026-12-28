@@ -484,7 +484,7 @@ class BridgeService : Service() {
         notifications.notify(NOTIFICATION_ID, buildNotification(status, micReady))
     }
 
-    /** "Подключено: LYTEN, LAPTOP" / "Подключение…" / "Нет связи"; a single connected PC also shows its path. */
+    /** "Connected: LYTEN, LAPTOP" / "Connecting…" / "No connection"; a single connected PC also shows its path. */
     private fun notificationText(status: BridgeStatus): String {
         val connected = status.connectedPeers
         val onlyPath = connected.singleOrNull()?.path

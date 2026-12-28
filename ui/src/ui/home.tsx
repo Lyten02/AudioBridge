@@ -13,9 +13,9 @@ import { PhoneScreen } from './phone-screen';
 export function Home() {
   const { status, state } = useBridgeView();
   if (state) return <Content state={state} />;
-  if (status === 'incompatible') return <Notice text="Обнови AudioBridge" />;
-  if (status === 'offline') return <Notice text="Служба не отвечает" />;
-  return <LateNotice text="Служба не отвечает" />;
+  if (status === 'incompatible') return <Notice text="Update AudioBridge" />;
+  if (status === 'offline') return <Notice text="Service is not responding" />;
+  return <LateNotice text="Service is not responding" />;
 }
 
 function Content({ state }: { state: UiState }) {
@@ -26,7 +26,7 @@ function Content({ state }: { state: UiState }) {
       <Header state={state} />
       {!state.service ? (
         <div className="page-center">
-          <PrimaryButton icon="power" label="Включить" onPress={() => actions.send({ cmd: 'service', on: true })} />
+          <PrimaryButton icon="power" label="Turn on" onPress={() => actions.send({ cmd: 'service', on: true })} />
         </div>
       ) : onPhone ? (
         <PhoneScreen state={state} />
@@ -45,10 +45,10 @@ function Header({ state }: { state: UiState }) {
     <header className="header">
       <h1>AudioBridge</h1>
       {service && onPhone && (
-        <RoundButton icon="plus" label="Добавить компьютер" onPress={() => actions.send({ cmd: 'scan' })} />
+        <RoundButton icon="plus" label="Add computer" onPress={() => actions.send({ cmd: 'scan' })} />
       )}
       {service && !onPhone && peers.length > 0 && (
-        <RoundButton icon="qr-code" label="Подключить телефон" onPress={() => showPairing(overlays)} />
+        <RoundButton icon="qr-code" label="Connect phone" onPress={() => showPairing(overlays)} />
       )}
       <SwitchButton label="AudioBridge" on={service} onChange={(on) => actions.send({ cmd: 'service', on })} />
     </header>

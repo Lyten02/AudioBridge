@@ -12,7 +12,7 @@ const QUIET_ZONE = 4;
 export function showPairing(overlays: Overlays): void {
   overlays.show('pairing', () => (
     <>
-      <h2 className="sheet-title centered">Отсканируй в AudioBridge</h2>
+      <h2 className="sheet-title centered">Scan in AudioBridge</h2>
       <PairingCode size={280} />
     </>
   ));
@@ -39,7 +39,7 @@ export function PairingCode({ size = 208 }: { size?: number }) {
     <div className="qr" style={{ width: size, height: size }}>
       {uri !== null && <QrCode text={uri} />}
       {failed && uri === null && (
-        <RoundButton icon="arrow-clockwise" label="Показать QR-код снова" onPress={() => setAttempt(attempt + 1)} />
+        <RoundButton icon="arrow-clockwise" label="Show QR code again" onPress={() => setAttempt(attempt + 1)} />
       )}
     </div>
   );
@@ -61,7 +61,7 @@ function QrCode({ text }: { text: string }) {
     return { path, side: count + 2 * QUIET_ZONE };
   }, [text]);
   return (
-    <svg viewBox={`0 0 ${side} ${side}`} shapeRendering="crispEdges" role="img" aria-label="QR-код для телефона">
+    <svg viewBox={`0 0 ${side} ${side}`} shapeRendering="crispEdges" role="img" aria-label="QR code for the phone">
       <path fill="#fff" d={`M0 0h${side}v${side}H0z`} />
       <path fill="#000" d={path} />
     </svg>

@@ -68,7 +68,7 @@ fn run(set: impl Fn(InstallState)) -> Result<()> {
     let _com = Com::init();
     let dir = std::env::temp_dir().join("AudioBridge-VBCABLE");
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).with_context(|| format!("создание {}", dir.display()))?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let zip = dir.join(PACK_FILE);
 
     // SAFETY: valid NUL-terminated strings; no caller/callback objects.
@@ -81,13 +81,13 @@ fn run(set: impl Fn(InstallState)) -> Result<()> {
             None::<&IBindStatusCallback>,
         )
     }
-    .context("не удалось скачать VB-CABLE")?;
+    .context("failed to download VB-CABLE")?;
 
     set(InstallState::Extracting);
     extract(&zip, &dir)?;
     let setup = dir.join(SETUP_EXE);
     if !setup.exists() {
-        bail!("в архиве нет {SETUP_EXE}");
+        bail!("{SETUP_EXE} is missing from the archive");
     }
 
     set(InstallState::Installing);
@@ -104,9 +104,9 @@ fn extract(zip: &Path, dir: &Path) -> Result<()> {
         .arg(dir)
         .creation_flags(CREATE_NO_WINDOW.0)
         .status()
-        .context("не удалось распаковать архив")?;
+        .context("failed to unpack the archive")?;
     if !status.success() {
-        bail!("распаковка завершилась с ошибкой ({status})");
+        bail!("unpacking failed ({status})");
     }
     Ok(())
 }
@@ -127,9 +127,9 @@ fn run_elevated_and_wait(exe: &Path, dir: &Path) -> Result<()> {
     unsafe {
         if let Err(e) = ShellExecuteExW(&mut info) {
             if e.code() == ERROR_CANCELLED.to_hresult() {
-                bail!("установка отменена");
+                bail!("installation cancelled");
             }
-            return Err(e).context("не удалось запустить установщик");
+            return Err(e).context("failed to start the installer");
         }
         if info.hProcess.is_invalid() {
             return Ok(());

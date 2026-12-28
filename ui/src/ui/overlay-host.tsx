@@ -87,7 +87,7 @@ function Sheet({ closing, onClose, onClosed, children }: SheetProps) {
 
   return (
     <>
-      <button type="button" className="dim" ref={dim} tabIndex={-1} aria-label="Закрыть" onClick={onClose} />
+      <button type="button" className="dim" ref={dim} tabIndex={-1} aria-label="Close" onClick={onClose} />
       <div className="sheet" role="dialog" aria-modal ref={panel} tabIndex={-1}>
         <div className="sheet-grip" />
         <div className="sheet-body" ref={body}>

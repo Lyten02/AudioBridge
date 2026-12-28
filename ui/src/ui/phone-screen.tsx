@@ -20,7 +20,7 @@ export function PhoneScreen({ state }: { state: UiState }) {
       {state.setup.length > 0 && <SetupCard state={state} />}
       {state.peers.length === 0 ? (
         <div className="phone-empty">
-          <PrimaryButton icon="qr-code" label="Добавить компьютер" onPress={() => actions.send({ cmd: 'scan' })} />
+          <PrimaryButton icon="qr-code" label="Add computer" onPress={() => actions.send({ cmd: 'scan' })} />
         </div>
       ) : (
         <SelfCard state={state} />
@@ -39,14 +39,14 @@ export function PhoneScreen({ state }: { state: UiState }) {
 function SetupCard({ state }: { state: UiState }) {
   const { actions } = useApp();
   return (
-    <DeviceCard title="Разреши" compact>
+    <DeviceCard title="Allow access" compact>
       <TileGrid>
         {state.setup.map((step) => (
           <Tile
             key={step}
             icon={SETUP[step].icon}
             text={SETUP[step].label}
-            label={`Разрешить: ${SETUP[step].label}`}
+            label={`Allow: ${SETUP[step].label}`}
             on={false}
             toggles={false}
             onPress={() => actions.send({ cmd: 'setup', step })}
@@ -69,13 +69,13 @@ function SelfCard({ state }: { state: UiState }) {
   };
   return (
     <DeviceCard>
-      <DeviceVolume state={state} device={self} icon="headphones" label="Наушники" />
+      <DeviceVolume state={state} device={self} icon="headphones" label="Headphones" />
       <TileGrid>
         {mic !== null && (
           <Tile
             icon={blocked === undefined ? 'microphone' : 'microphone-slash'}
-            text={blocked ?? 'Микрофон'}
-            label={blocked === undefined ? undefined : `Микрофон: ${blocked}`}
+            text={blocked ?? 'Microphone'}
+            label={blocked === undefined ? undefined : `Microphone: ${blocked}`}
             on={mic && blocked === undefined}
             onPress={pressMic}
           />
@@ -83,8 +83,8 @@ function SelfCard({ state }: { state: UiState }) {
         {headset && (
           <Tile
             icon="hand-tap"
-            text="Кнопки"
-            label={`Кнопки наушников, ${headset.enabled ? 'включены' : 'выключены'}`}
+            text="Buttons"
+            label={`Headphone buttons, ${headset.enabled ? 'on' : 'off'}`}
             on={headset.enabled}
             toggles={false}
             onPress={() => showHeadsetSheet(overlays)}
@@ -124,7 +124,7 @@ function OpenPc({ state, pc }: { state: UiState; pc: Device }) {
   const phoneOnly = shown(pc, 'phoneOnly');
   const sound = soundFrom(state, pc);
   const settings = (
-    <RoundButton icon="sliders-horizontal" label="Настройки компьютера" onPress={() => showPcSheet(overlays, pc.id)} />
+    <RoundButton icon="sliders-horizontal" label="Computer settings" onPress={() => showPcSheet(overlays, pc.id)} />
   );
   return (
     <DeviceCard icon={deviceIcon(pc)} title={pc.name} subtitle={linkLabel(pc.link)} compact trailing={settings}>
@@ -134,8 +134,8 @@ function OpenPc({ state, pc }: { state: UiState; pc: Device }) {
           {audio !== null && (
             <Tile
               icon="headphones"
-              text="Звук"
-              label="Звук на телефон"
+              text="Sound"
+              label="Sound to phone"
               on={sound}
               onPress={() => actions.setSoundOnPhone(state, pc, !sound)}
             />
@@ -143,8 +143,8 @@ function OpenPc({ state, pc }: { state: UiState; pc: Device }) {
           {phoneOnly !== null && (
             <Tile
               icon="speaker-slash"
-              text="Тихо на ПК"
-              label="Только на телефоне"
+              text="Silent PC"
+              label="Phone only"
               on={phoneOnly}
               onPress={() => actions.set(state, pc, 'phoneOnly', !phoneOnly)}
             />

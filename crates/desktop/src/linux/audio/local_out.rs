@@ -1,4 +1,4 @@
-//! PipeWire shell of the «Только на телефоне» mode (local mute): owns the `audiobridge_out` null
+//! PipeWire shell of the “Phone only” mode (local mute): owns the `audiobridge_out` null
 //! sink, writes `default.configured.audio.sink`, binds app playback streams for their full
 //! properties, deletes their `target.*` pins and runs `local_policy` plans in order. Phases (the
 //! `phase` log field): create → set-default → unpin → restore → destroy.
@@ -26,7 +26,7 @@ use super::volume::VolumeWriter;
 /// `node.name` of the silent output that apps play to while the mode is active.
 pub const LOCAL_SINK_NAME: &str = "audiobridge_out";
 /// What mixers and the output menu show for it (same style as the virtual mic).
-pub const LOCAL_SINK_DESC: &str = "AudioBridge: только телефон";
+pub const LOCAL_SINK_DESC: &str = "AudioBridge: phone only";
 /// The metadata key the mode writes.
 pub const CONFIGURED_SINK: &str = "default.configured.audio.sink";
 /// How long shutdown waits for restore → destroy before quitting anyway (covers the policy's
@@ -356,7 +356,7 @@ fn create(s: &mut Session, events: &AudioSender) {
         "audio.position" => "FL,FR",
         "audio.rate" => "48000",
         // Post-fader monitor: as the default sink it is the PC volume control's target (keys,
-        // panel, «Громкость компьютера»), and the phone hears that volume and mute. PipeWire
+        // panel, “Computer volume”), and the phone hears that volume and mute. PipeWire
         // scales the monitor itself, so the loopback leaves it at unity (`capture_gain`).
         "monitor.channel-volumes" => "true",
         // No `state.restore-props=false`: WirePlumber restores the volume and mute the user set

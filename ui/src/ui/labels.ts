@@ -12,8 +12,8 @@ export function deviceIcon(device: Device): IconName {
 const PATHS: Record<LinkPath, string> = {
   lan: 'Wi-Fi',
   tailscale: 'Tailscale',
-  direct: 'Интернет',
-  relay: 'Через сервер',
+  direct: 'Internet',
+  relay: 'Via server',
 };
 
 export function linkLabel(link: DeviceLink | null): string | undefined {
@@ -21,14 +21,14 @@ export function linkLabel(link: DeviceLink | null): string | undefined {
     case undefined:
       return undefined;
     case 'connected': {
-      const path = link!.path ? PATHS[link!.path] : 'Подключено';
-      return link!.pingMs === null ? path : `${path} · ${link!.pingMs} мс`;
+      const path = link!.path ? PATHS[link!.path] : 'Connected';
+      return link!.pingMs === null ? path : `${path} · ${link!.pingMs} ms`;
     }
     case 'connecting':
-      return 'Подключение…';
+      return 'Connecting…';
     case 'offline':
     case 'dormant':
-      return 'Не в сети';
+      return 'Offline';
   }
 }
 
@@ -37,50 +37,50 @@ export function micNoteOnPc(mic: MicStream): string | undefined {
   if (mic.state !== 'blocked') return undefined;
   switch (mic.reason) {
     case 'phone_app':
-      return 'Открой AudioBridge на телефоне';
+      return 'Open AudioBridge on the phone';
     case 'permission':
-      return 'Нет разрешения на телефоне';
+      return 'No permission on the phone';
     case 'no_cable':
-      return 'Нужен VB-CABLE';
+      return 'VB-CABLE required';
     case 'offline':
       return undefined;
     case null:
-      return 'Недоступен';
+      return 'Unavailable';
   }
 }
 
 /** The same on the phone itself, short enough for a tile. */
 export function micNoteOnPhone(mic: MicStream): string | undefined {
   if (mic.state !== 'blocked') return undefined;
-  if (mic.reason === 'permission') return 'Нет доступа';
-  return mic.reason === 'phone_app' || mic.reason === null ? 'Недоступен' : undefined;
+  if (mic.reason === 'permission') return 'No access';
+  return mic.reason === 'phone_app' || mic.reason === null ? 'Unavailable' : undefined;
 }
 
 export const TAP_LABELS: Record<TapAction, string> = {
-  play_pause: 'Пауза',
-  next: 'Следующий трек',
-  previous: 'Предыдущий трек',
-  volume_up: 'Громкость +',
-  volume_down: 'Громкость −',
-  none: 'Ничего',
+  play_pause: 'Pause',
+  next: 'Next track',
+  previous: 'Previous track',
+  volume_up: 'Volume +',
+  volume_down: 'Volume −',
+  none: 'Nothing',
 };
 
 export const SETUP: Record<SetupStep, { label: string; icon: IconName }> = {
-  notifications: { label: 'Уведомления', icon: 'bell' },
-  microphone: { label: 'Микрофон', icon: 'microphone' },
-  battery: { label: 'Батарея', icon: 'battery-warning' },
-  autostart: { label: 'Автозапуск', icon: 'rocket-launch' },
+  notifications: { label: 'Notifications', icon: 'bell' },
+  microphone: { label: 'Microphone', icon: 'microphone' },
+  battery: { label: 'Battery', icon: 'battery-warning' },
+  autostart: { label: 'Autostart', icon: 'rocket-launch' },
 };
 
 export function failureLabel(failure: CommandFailure): string {
   switch (failure.code) {
     case 'offline':
-      return 'Не в сети';
+      return 'Offline';
     case 'unsupported':
-      return 'Обнови AudioBridge на другом устройстве';
+      return 'Update AudioBridge on the other device';
     case 'timeout':
-      return 'Служба не отвечает';
+      return 'Service is not responding';
     default:
-      return 'Не получилось';
+      return 'Something went wrong';
   }
 }

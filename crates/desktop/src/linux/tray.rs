@@ -129,10 +129,10 @@ impl ksni::Tray for AppTray {
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let s = shared().settings();
-        let enabled_label = if s.service_enabled { "Выключить AudioBridge" } else { "Включить AudioBridge" };
+        let enabled_label = if s.service_enabled { "Turn AudioBridge off" } else { "Turn AudioBridge on" };
         vec![
             StandardItem {
-                label: "Открыть".into(),
+                label: "Open".into(),
                 activate: Box::new(|_: &mut Self| shared().show_window()),
                 ..Default::default()
             }
@@ -145,7 +145,7 @@ impl ksni::Tray for AppTray {
             .into(),
             MenuItem::Separator,
             CheckmarkItem {
-                label: "Звук компьютера".into(),
+                label: "Computer audio".into(),
                 enabled: s.service_enabled,
                 checked: s.pc_audio_enabled,
                 activate: Box::new(move |_: &mut Self| shared().set_pc_audio(!s.pc_audio_enabled)),
@@ -153,7 +153,7 @@ impl ksni::Tray for AppTray {
             }
             .into(),
             CheckmarkItem {
-                label: "Только на телефоне".into(),
+                label: "Phone only".into(),
                 enabled: s.service_enabled,
                 checked: s.local_mute,
                 activate: Box::new(move |_: &mut Self| shared().set_local_mute(!s.local_mute)),
@@ -161,7 +161,7 @@ impl ksni::Tray for AppTray {
             }
             .into(),
             CheckmarkItem {
-                label: "Микрофон".into(),
+                label: "Microphone".into(),
                 enabled: s.service_enabled,
                 checked: s.mic_enabled,
                 activate: Box::new(move |_: &mut Self| shared().set_mic(!s.mic_enabled)),
@@ -170,7 +170,7 @@ impl ksni::Tray for AppTray {
             .into(),
             MenuItem::Separator,
             StandardItem {
-                label: "Выход".into(),
+                label: "Exit".into(),
                 activate: Box::new(|_: &mut Self| shared().request_exit()),
                 ..Default::default()
             }
