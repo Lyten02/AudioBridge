@@ -99,6 +99,7 @@ Same keys locally and remotely.
 | phone | `mutedPcs` | list of PC ids, **`self` on the phone only**: the same setting for all paired PCs |
 | phone | `headset` | `{"enabled":bool,"single":bool,"double":A,"triple":A,"target":null or "<pc id>"}`, always whole |
 | phone | `micReady` | bool, read-only |
+| phone | `batteryPaused` | optional bool, read-only on self. True when the service stopped after five minutes on battery. Charging resumes it. Switching on manually overrides this until the next charge. |
 
 `muted` of a phone is absent on a v3 link.
 

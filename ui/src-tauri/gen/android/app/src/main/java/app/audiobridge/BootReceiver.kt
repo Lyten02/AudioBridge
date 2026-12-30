@@ -15,7 +15,7 @@ class BootReceiver : BroadcastReceiver() {
             -> Unit
             else -> return
         }
-        if (!Prefs.get(context).shouldRun()) return
+        if (!PowerMonitor.refresh(context)) return
         try {
             BridgeService.start(context, fromForeground = false)
         } catch (e: RuntimeException) {

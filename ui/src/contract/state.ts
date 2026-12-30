@@ -58,6 +58,7 @@ export interface Settings {
   readonly mic: boolean | null;
   readonly micDefault: boolean | null;
   readonly micReady: boolean | null;
+  readonly batteryPaused: boolean | null;
   readonly volume: number | null;
   readonly muted: boolean | null;
   /** The phone's own settings only: PCs whose sound is muted on it. A PC sees its own entry as `muted`. */
@@ -137,6 +138,7 @@ const settings = (o: JsonObject): Settings => ({
   mic: o.maybe('mic', o.bool),
   micDefault: o.maybe('micDefault', o.bool),
   micReady: o.maybe('micReady', o.bool),
+  batteryPaused: o.maybe('batteryPaused', o.bool),
   volume: whole(o, 'volume'),
   muted: o.maybe('muted', o.bool),
   mutedPcs: o.maybe('mutedPcs', o.strings),

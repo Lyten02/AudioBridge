@@ -103,6 +103,9 @@ pub struct Settings {
     /// Read-only, phone: the microphone permission is granted and capture can start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mic_ready: Option<bool>,
+    /// Phone only: automatic shutdown until power returns.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub battery_paused: Option<bool>,
 }
 
 /// Headphone buttons of the phone. `set` always carries the whole object.

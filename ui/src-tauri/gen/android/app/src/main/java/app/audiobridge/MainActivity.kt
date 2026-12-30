@@ -146,7 +146,7 @@ class MainActivity : TauriActivity(), UiHost {
 
     override fun removePc(id: String) {
         prefs.removePc(id)
-        if (!prefs.shouldRun()) BridgeService.stop(this) else startBridge()
+        startBridge()
     }
 
     // endregion
@@ -157,8 +157,11 @@ class MainActivity : TauriActivity(), UiHost {
      * (Re)starts the service so it picks up the current PC list and, being visible, may add the mic FGS type. Does
      * nothing while the user has switched AudioBridge off or no PC is paired.
      */
-    private fun startBridge() {
-        if (!prefs.shouldRun()) return
+    private fun startBridge(switch: Boolean? = null) {
+        if (!PowerMonitor.refresh(this, switch)) {
+            BridgeService.stop(this)
+            return
+        }
         try {
             BridgeService.start(this, fromForeground = true)
         } catch (e: RuntimeException) {
@@ -168,8 +171,7 @@ class MainActivity : TauriActivity(), UiHost {
 
     /** The global switch: off really stops the service (connections, audio, notification); pairings stay. */
     override fun setServiceEnabled(on: Boolean) {
-        prefs.setServiceEnabled(on)
-        if (on) startBridge() else BridgeService.stop(this)
+        startBridge(switch = on)
     }
 
     override fun setMic(on: Boolean) {

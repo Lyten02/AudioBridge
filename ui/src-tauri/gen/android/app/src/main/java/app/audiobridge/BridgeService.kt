@@ -173,7 +173,7 @@ class BridgeService : Service() {
         val pcs = prefs.pcs.value
         // Switched off by the user (or nothing paired): a sticky restart or a late start must not keep it running.
         // The foreground start above is still required before stopping (startForegroundService contract).
-        if (!prefs.shouldRun()) {
+        if (!PowerMonitor.refresh(this)) {
             WatchdogReceiver.schedule(this, false)
             stopSelf()
             return START_NOT_STICKY
