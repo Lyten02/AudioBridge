@@ -12,6 +12,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -22,8 +24,17 @@ internal object PowerMonitor {
     private const val JOB = 17
     private var listening = false
     private var armed: Long? = null
+    private val main = Handler(Looper.getMainLooper())
+    private var awakeDeadline: Runnable? = null
+    private var lastPlugged: Boolean? = null
+
+    private fun plugged(battery: Intent?) = (battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+
     private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = reconcile(context)
+        override fun onReceive(context: Context, intent: Intent) {
+            // POWER_DISCONNECTED can arrive before Android updates the sticky battery snapshot.
+            if (plugged(intent) != lastPlugged) reconcile(context)
+        }
     }
 
     fun refresh(context: Context, switch: Boolean? = null): Boolean {
@@ -32,9 +43,7 @@ internal object PowerMonitor {
         val active = prefs.pcs.value.isNotEmpty() && (switch ?: prefs.power.value.enabled)
         if (active != listening) {
             if (active) {
-                val filter = IntentFilter(Intent.ACTION_POWER_CONNECTED).apply {
-                    addAction(Intent.ACTION_POWER_DISCONNECTED)
-                }
+                val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
                 ContextCompat.registerReceiver(app, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             } else {
                 app.unregisterReceiver(receiver)
@@ -42,7 +51,8 @@ internal object PowerMonitor {
             listening = active
         }
         val battery = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val plugged = (battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        val plugged = plugged(battery)
+        lastPlugged = plugged
         val boot = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
         val state = prefs.updatePower(plugged || prefs.pcs.value.isEmpty(), SystemClock.elapsedRealtime(), boot, switch)
         val deadline = state.deadline.takeIf { active }
@@ -51,8 +61,17 @@ internal object PowerMonitor {
             val operation = PendingIntent.getBroadcast(
                 app, 0, Intent(app, PowerDeadline::class.java), PendingIntent.FLAG_IMMUTABLE,
             )
-            if (deadline == null) alarms.cancel(operation)
-            else alarms.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, deadline, operation)
+            awakeDeadline?.let { main.removeCallbacks(it) }
+            awakeDeadline = null
+            if (deadline == null) {
+                alarms.cancel(operation)
+            } else {
+                // Inexact alarms can be batched even with a recording lock held. Keep the awake path punctual.
+                alarms.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, deadline, operation)
+                awakeDeadline = Runnable { reconcile(app) }.also {
+                    main.postDelayed(it, deadline - SystemClock.elapsedRealtime())
+                }
+            }
             armed = deadline
         }
         val jobs = app.getSystemService(JobScheduler::class.java)
