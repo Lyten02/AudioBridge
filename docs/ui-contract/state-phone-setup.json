@@ -8,7 +8,7 @@
     "settings": {
       "mic": true, "volume": 60, "mutedPcs": [],
       "headset": {"enabled": true, "single": false, "double": "play_pause", "triple": "next", "target": null},
-      "micReady": false
+      "micReady": false, "batteryPaused": true
     }
   },
   "peers": [
