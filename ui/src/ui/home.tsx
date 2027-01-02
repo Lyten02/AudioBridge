@@ -26,9 +26,6 @@ function Content({ state }: { state: UiState }) {
       <Header state={state} />
       {!state.service ? (
         <div className="page-center">
-          {onPhone && state.self.settings.batteryPaused && (
-            <div className="notice" role="status">Выключено без зарядки. Включится на зарядке.</div>
-          )}
           <PrimaryButton icon="power" label="Включить" onPress={() => actions.send({ cmd: 'service', on: true })} />
         </div>
       ) : onPhone ? (

@@ -173,7 +173,7 @@ class BridgeService : Service() {
         val pcs = prefs.pcs.value
         // Switched off by the user (or nothing paired): a sticky restart or a late start must not keep it running.
         // The foreground start above is still required before stopping (startForegroundService contract).
-        if (!PowerMonitor.refresh(this)) {
+        if (!prefs.shouldRun()) {
             WatchdogReceiver.schedule(this, false)
             stopSelf()
             return START_NOT_STICKY
@@ -188,7 +188,8 @@ class BridgeService : Service() {
         if (!running) WatchdogReceiver.schedule(this, true)
         running = true
         when (intent?.action) {
-            ACTION_WAKE -> {
+            ACTION_WAKE, ACTION_ENABLE -> {
+                if (intent.action == ACTION_ENABLE) NativeBridge.renewMic()
                 // The dial must finish with the screen off; nothing keeps the CPU awake until audio streams.
                 holdForConnect()
                 NativeBridge.wake()
@@ -196,7 +197,7 @@ class BridgeService : Service() {
             ACTION_FOREGROUND, ACTION_ENABLE_MIC, ACTION_UNMUTE_ALL -> NativeBridge.wake()
         }
         // Boot or a sticky restart can arrive after the first unlock broadcast.
-        if (intent?.action == ACTION_WAKE || intent?.action == null) tryPromoteMic()
+        if (intent?.action == ACTION_WAKE || intent?.action == ACTION_ENABLE || intent?.action == null) tryPromoteMic()
         return START_STICKY
     }
 

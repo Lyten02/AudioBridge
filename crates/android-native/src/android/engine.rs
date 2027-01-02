@@ -19,7 +19,7 @@ use tokio::sync::{watch, Notify};
 
 use super::controller::{self, Event};
 use super::listener::Listener;
-use crate::policy::{mic_should_capture, Backoff};
+use crate::policy::{Backoff, MicLease};
 use crate::status::StatusView;
 use crate::ui_command::{self, Native};
 use crate::ui_state::{self, Identity, Net, UiFacts};
@@ -46,6 +46,7 @@ pub enum Cmd {
     SetMetered(bool),
     /// A PC may be reachable now (wake request, Wi-Fi joined, the user opened the app).
     Wake,
+    RenewMic,
     /// Settings and permissions only Kotlin knows.
     Facts(Box<UiFacts>),
     /// A UI attached (`true`: greet it with the current state) or left.
@@ -124,6 +125,7 @@ pub fn init(vm: JavaVM, files_dir: &str, device_name: &str, app_version: &str) -
         phone: PhoneControls::default(),
         requests: None,
         audio_demand: None,
+        mic_lease: MicLease::default(),
         glitches: std::collections::HashMap::new(),
     };
     rt.spawn(manager.run());
@@ -209,6 +211,7 @@ struct Manager {
     requests: Option<UnboundedReceiver<(String, PhoneRequest)>>,
     /// Last `(pc_active, mic_wanted)` sent to the audio thread.
     audio_demand: Option<(bool, bool)>,
+    mic_lease: MicLease,
     /// Last seen `(underruns, lost)` of each PC's audio stream, to log glitches as they happen.
     glitches: std::collections::HashMap<String, (u64, u64)>,
 }
@@ -239,6 +242,7 @@ impl Manager {
                     None => self.requests = None,
                 },
                 () = sleep_until(self.ui_due) => {}
+                () = sleep_until(self.mic_lease.deadline()), if self.hub.is_some() => {}
                 () = tokio::time::sleep(LEVEL_INTERVAL), if metering => {}
                 () = sleep_until(self.retry_at) => {
                     self.retry_at = None;
@@ -303,6 +307,7 @@ impl Manager {
                     hub.set_metered(metered);
                 }
             }
+            Cmd::RenewMic => self.mic_lease.renew(),
             Cmd::Wake => {
                 if let Some(hub) = &self.hub {
                     hub.wake();
@@ -440,7 +445,7 @@ impl Manager {
         let view = match (&self.hub, &mut self.status_rx) {
             (Some(_), Some(rx)) => {
                 let status = rx.borrow_and_update();
-                let demand = (status.pc_audio_active, mic_should_capture(&status, self.phone.mic_allowed()));
+                let demand = (status.pc_audio_active, self.mic_lease.update(&status, self.phone.mic_allowed(), Instant::now()));
                 if self.audio_demand != Some(demand) {
                     self.audio_demand = Some(demand);
                     let _ = self.audio.send(Event::Update { pc_active: demand.0, mic_wanted: demand.1 });

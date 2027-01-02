@@ -68,14 +68,15 @@
             android:launchMode="singleInstance"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
-        <receiver android:name=".WakeReceiver" android:exported="true">
+        <receiver android:name=".EnableReceiver" android:exported="true"
+            android:permission="android.permission.MANAGE_DEBUGGING" />
+        <receiver android:name=".WakeReceiver" android:exported="true"
+            android:permission="com.lyten.hub.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION">
             <intent-filter>
                 <action android:name="app.audiobridge.action.WAKE" />
             </intent-filter>
         </receiver>
         <receiver android:name=".WatchdogReceiver" android:exported="false" />
-        <receiver android:name=".PowerDeadline" android:exported="false" />
-        <service android:name=".ChargingJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
 
         <service
             android:name=".BridgeService"

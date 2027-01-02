@@ -23,33 +23,13 @@ class Prefs private constructor(private val sp: SharedPreferences) {
     private val _headset = MutableStateFlow(readHeadset(sp))
     val headset: StateFlow<HeadsetSettings> = _headset.asStateFlow()
 
-    internal val power = MutableStateFlow(
-        PowerPolicy(
-            enabled = readServiceEnabled(sp),
-            paused = sp.getBoolean("battery_paused", false),
-            manual = sp.getBoolean("battery_manual", false),
-            deadline = sp.getLong("battery_deadline", 0).takeIf { it > 0 },
-        ),
-    )
+    private val _serviceEnabled = MutableStateFlow(readServiceEnabled(sp))
 
-    fun shouldRun(): Boolean = shouldRun(power.value.enabled && !power.value.paused, _pcs.value.size)
+    /** The user's global AudioBridge switch; off = the service must not run (boot, updates, app start included). */
+    val serviceEnabled: StateFlow<Boolean> = _serviceEnabled.asStateFlow()
 
-    internal fun updatePower(plugged: Boolean, now: Long, boot: Int, switch: Boolean?): PowerPolicy {
-        val previous = power.value
-        val current = if (sp.getInt("battery_boot", -1) == boot) previous else previous.copy(deadline = null)
-        val next = current.update(plugged, now, switch)
-        if (next != previous || current != previous) {
-            sp.edit(commit = true) {
-                writeServiceEnabled(this, next.enabled)
-                putBoolean("battery_paused", next.paused)
-                putBoolean("battery_manual", next.manual)
-                putLong("battery_deadline", next.deadline ?: 0)
-                putInt("battery_boot", boot)
-            }
-            power.value = next
-        }
-        return next
-    }
+    /** The background service should run: switched on and at least one PC is paired. */
+    fun shouldRun(): Boolean = shouldRun(_serviceEnabled.value, _pcs.value.size)
 
     private fun readPcs(): List<PairedPc> {
         val legacyUri = sp.getString(KEY_LEGACY_URI, null) ?: return PairedPc.decodeList(sp.getString(KEY_PCS, null))
@@ -109,6 +89,13 @@ class Prefs private constructor(private val sp: SharedPreferences) {
     fun setHeadset(settings: HeadsetSettings) {
         sp.edit { writeHeadset(this, settings) }
         _headset.value = settings
+    }
+
+    /** Written synchronously: a reboot right after switching off must not start the service again. */
+    @Synchronized
+    fun setServiceEnabled(on: Boolean) {
+        sp.edit(commit = true) { writeServiceEnabled(this, on) }
+        _serviceEnabled.value = on
     }
 
     companion object {

@@ -75,8 +75,20 @@ impl Controller {
             let now = Instant::now();
             let want_output = self.output.attached() && self.output_policy.update(self.pc_active, now);
             let want_input = self.input.attached() && self.mic_wanted;
+            let was_playing = self.output.stream.is_some();
+            let was_recording = self.input.stream.is_some();
             self.output.reconcile(want_output, now, &mut self.gen, &self.sink);
             self.input.reconcile(want_input, now, &mut self.gen, &self.sink);
+            if was_playing && !want_output {
+                if let Some(playout) = self.output.parked.as_mut() {
+                    playout.park();
+                }
+            }
+            if was_recording && !want_input {
+                if let Some(capture) = self.input.parked.as_mut() {
+                    capture.park();
+                }
+            }
 
             let capturing = self.input.stream.is_some();
             if self.mic_capturing.swap(capturing, Ordering::SeqCst) != capturing {
@@ -108,7 +120,9 @@ impl Controller {
 
     fn handle(&mut self, event: Event) {
         match event {
-            Event::Attach { playout, capture } => {
+            Event::Attach { mut playout, mut capture } => {
+                playout.park();
+                capture.park();
                 self.output.attach(playout);
                 self.input.attach(capture);
                 self.output_policy.reset();

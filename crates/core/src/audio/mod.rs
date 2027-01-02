@@ -42,9 +42,17 @@ pub(crate) struct CaptureInner {
     frame_len: usize,
     pending: usize,
     sender: std::thread::Thread,
+    shared: Arc<tx::TxShared>,
 }
 
 impl CaptureHandle {
+    /// Stop the encoder on its owning thread after the capture callback has stopped.
+    pub fn park(&mut self) {
+        let inner = self.inner.as_mut().expect("capture handle present until drop");
+        inner.shared.park.store(true, std::sync::atomic::Ordering::Release);
+        inner.sender.unpark();
+    }
+
     pub fn channels(&self) -> usize {
         self.inner().channels
     }
@@ -97,6 +105,22 @@ pub(crate) enum PlayoutSource {
 }
 
 impl PlayoutHandle {
+    /// Call after stopping the device, never from its real-time callback.
+    pub fn park(&mut self) {
+        match self.inner.as_mut().expect("playout handle present until drop") {
+            PlayoutSource::Single(p) => p.park(),
+            PlayoutSource::Mixed(m) => m.park(),
+        }
+    }
+
+    /// Allocate decoders before handing the handle to a device again.
+    pub fn prepare(&mut self) -> Result<()> {
+        match self.inner.as_mut().expect("playout handle present until drop") {
+            PlayoutSource::Single(p) => p.prepare(),
+            PlayoutSource::Mixed(m) => m.prepare(),
+        }
+    }
+
     pub fn channels(&self) -> usize {
         match self.inner.as_ref().expect("playout handle present until drop") {
             PlayoutSource::Single(p) => p.channels(),
@@ -140,6 +164,7 @@ impl OutgoingStream {
             frame_len: FRAME_SAMPLES * channels,
             pending: 0,
             sender,
+            shared: tx.shared.clone(),
         };
         Ok(Self {
             tx,

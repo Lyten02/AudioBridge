@@ -665,6 +665,9 @@ impl Peer {
             .set_target(self.slot, Some(conn.clone()), &self.mic_stats);
         let (to_pc, to_pc_rx) = mpsc::unbounded_channel();
         *self.to_pc.lock() = Some(to_pc);
+        // Publish the Welcome demand before Connected: a transient false here
+        // would turn a reconnect into a fresh microphone request.
+        self.refresh_toggles();
         self.status.update(|s| {
             clear_connection_status(s);
             s.state = ConnState::Connected;
@@ -673,7 +676,6 @@ impl Peer {
             s.last_error = None;
         });
         self.update_entry(|p| std::mem::take(&mut p.resting));
-        self.refresh_toggles();
         let media = Media {
             tx: &self.mic_stats,
             out_dir: Dir::Mic,
@@ -705,6 +707,7 @@ impl Peer {
         conn.close(VarInt::from_u32(0), b"bye");
         self.status.update(|s| {
             clear_connection_status(s);
+            s.state = ConnState::Reconnecting;
             s.media = Default::default();
         });
         self.refresh_toggles();

@@ -28,7 +28,7 @@ object UiFacts {
         val prefs = Prefs.get(anyContext)
         MainScope().launch {
             merge(
-                prefs.pcs, prefs.micEnabled, prefs.headset, prefs.power, prefs.autostartDone,
+                prefs.pcs, prefs.micEnabled, prefs.headset, prefs.serviceEnabled, prefs.autostartDone,
                 StatusHub.micForeground,
             ).collect { refresh() }
         }
@@ -39,8 +39,7 @@ object UiFacts {
         val context = context ?: return
         val prefs = Prefs.get(context)
         val json = json(
-            service = prefs.power.value.enabled && !prefs.power.value.paused,
-            batteryPaused = prefs.power.value.paused,
+            service = prefs.serviceEnabled.value,
             pcs = prefs.pcs.value,
             mic = prefs.micEnabled.value,
             micReady = StatusHub.micForeground.value,
@@ -57,7 +56,6 @@ object UiFacts {
     /** `UiFacts` in crates/android-native/src/ui_state.rs. The pairing URIs stay out of it. */
     fun json(
         service: Boolean,
-        batteryPaused: Boolean,
         pcs: List<PairedPc>,
         mic: Boolean,
         micReady: Boolean,
@@ -67,7 +65,6 @@ object UiFacts {
         setup: List<String>,
     ): String = JSONObject()
         .put("service", service)
-        .put("batteryPaused", batteryPaused)
         .put(
             "pcs",
             JSONArray().apply {

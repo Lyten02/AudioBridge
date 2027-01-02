@@ -14,13 +14,13 @@ class UiFactsTest {
     @Test
     fun `facts have the native shape and no pairing uri`() {
         val json = UiFacts.json(
-            service = true, batteryPaused = false,
+            service = true,
             pcs = listOf(PairedPc("a", "PC", "audiobridge://pair?secret", muted = true)),
             mic = true, micReady = false, micPermission = true, volume = null, headset = headset,
             setup = listOf(SetupSteps.MICROPHONE),
         )
         assertFalse(json.contains("audiobridge://"))
-        val expected = """{"service":true,"batteryPaused":false,"pcs":[{"id":"a","name":"PC","muted":true}],"mic":true,"micReady":false,
+        val expected = """{"service":true,"pcs":[{"id":"a","name":"PC","muted":true}],"mic":true,"micReady":false,
             "micPermission":true,"volume":null,"headset":{"enabled":true,"single":true,"double":"play_pause",
             "triple":"volume_up","target":"a"},"setup":["microphone"]}"""
         assertEquals(JSONObject(expected).toString(), JSONObject(json).toString())

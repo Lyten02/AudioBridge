@@ -118,7 +118,7 @@ fn seq_diff(a: u32, b: u32) -> i32 {
 pub(crate) struct Playout {
     queue: Consumer<Packet>,
     shared: Arc<RxShared>,
-    decoder: Decoder,
+    decoder: Option<Decoder>,
     channels: usize,
     origin: Instant,
     jb: Box<[Slot]>,
@@ -191,7 +191,7 @@ impl Playout {
         Ok(Self {
             queue,
             shared,
-            decoder: Decoder::new(channels)?,
+            decoder: Some(Decoder::new(channels)?),
             channels,
             origin: Instant::now(),
             jb,
@@ -239,6 +239,19 @@ impl Playout {
         self
     }
 
+    pub(crate) fn park(&mut self) {
+        self.stop_stream();
+        self.tail_left = 0;
+        self.decoder = None;
+    }
+
+    pub(crate) fn prepare(&mut self) -> Result<()> {
+        if self.decoder.is_none() {
+            self.decoder = Some(Decoder::new(self.channels)?);
+        }
+        Ok(())
+    }
+
     pub(crate) fn channels(&self) -> usize {
         self.channels
     }
@@ -267,6 +280,10 @@ impl Playout {
 
     /// [`Playout::fill`] at an explicit time (deterministic tests).
     pub(crate) fn fill_at(&mut self, out: &mut [f32], now: Instant) {
+        if self.decoder.is_none() {
+            out.fill(0.0);
+            return;
+        }
         let ch = self.channels;
         let n = out.len() / ch;
         out[n * ch..].fill(0.0);
@@ -357,7 +374,7 @@ impl Playout {
                 } else {
                     let i = self.slot(self.next_seq);
                     let (slot, stage) = (&mut self.jb[i], &mut self.stage[..frame]);
-                    self.decoder
+                    self.decoder.as_mut().expect("prepared playout")
                         .decode(Some(&slot.data[..slot.len as usize]), stage);
                     slot.valid = false;
                     self.stage_len = FRAME_SAMPLES;
@@ -440,7 +457,7 @@ impl Playout {
         if self.faded {
             self.stage[..frame].fill(0.0);
         } else {
-            self.decoder.decode(None, &mut self.stage[..frame]);
+            self.decoder.as_mut().expect("prepared playout").decode(None, &mut self.stage[..frame]);
             self.shared.concealed.fetch_add(1, Ordering::Relaxed);
             if self.plc_run + 1 >= EXPAND_FADE_FRAMES {
                 fade(&mut self.stage[..frame], ch, FRAME_SAMPLES, false);
@@ -464,10 +481,11 @@ impl Playout {
         let (ia, ib) = (self.slot(self.next_seq), self.slot(self.next_seq.wrapping_add(1)));
         let (a, b) = self.scratch.split_at_mut(frame);
         let sa = &mut self.jb[ia];
-        self.decoder.decode(Some(&sa.data[..sa.len as usize]), a);
+        let decoder = self.decoder.as_mut().expect("prepared playout");
+        decoder.decode(Some(&sa.data[..sa.len as usize]), a);
         sa.valid = false;
         let sb = &mut self.jb[ib];
-        self.decoder.decode(Some(&sb.data[..sb.len as usize]), b);
+        decoder.decode(Some(&sb.data[..sb.len as usize]), b);
         sb.valid = false;
 
         // lag k maximizing the normalized correlation of A[lead..lead+xfade] with B[k..k+xfade]
@@ -678,7 +696,9 @@ impl Playout {
     /// New stream owner: forget everything learned about the previous one.
     fn reset_stream(&mut self) {
         self.stop_stream();
-        self.decoder.reset();
+        if let Some(decoder) = &mut self.decoder {
+            decoder.reset();
+        }
         self.hist.fill(0.0);
         self.hist_total = 0.0;
         self.target_ms = TARGET_START_MS;

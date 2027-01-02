@@ -5,7 +5,49 @@ use std::time::{Duration, Instant};
 use audiobridge_core::session::HubStatus;
 
 /// The output stream is kept open this long after the PC stops sending audio.
-pub const OUTPUT_IDLE_CLOSE: Duration = Duration::from_secs(30);
+pub const OUTPUT_IDLE_CLOSE: Duration = Duration::from_secs(300);
+
+/// An open PipeWire source is not evidence of a call. Only a new reader request
+/// or an explicit renewal can buy another five minutes, never audio levels.
+#[derive(Default)]
+pub struct MicLease {
+    requested: std::collections::HashSet<String>,
+    until: Option<Instant>,
+}
+
+impl MicLease {
+    pub fn renew(&mut self) {
+        self.requested.clear();
+        self.until = None;
+    }
+
+    pub fn update(&mut self, status: &HubStatus, allowed: bool, now: Instant) -> bool {
+        if !allowed {
+            self.renew();
+            return false;
+        }
+        self.requested.retain(|id| status.peers.iter().any(|p| &p.id == id));
+        for p in &status.peers {
+            if p.status.state != audiobridge_core::session::ConnState::Connected {
+                continue; // a reconnect isn't a new reader
+            }
+            if !p.status.mic_demanded || !p.status.mic_enabled {
+                self.requested.remove(&p.id);
+            } else if !self.requested.contains(&p.id) {
+                self.requested.insert(p.id.clone());
+                self.until = Some(now + OUTPUT_IDLE_CLOSE);
+            }
+        }
+        if self.until.is_some_and(|t| now >= t) {
+            self.until = None;
+        }
+        self.until.is_some() && mic_should_capture(status, allowed)
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.until
+    }
+}
 
 /// Mic capture runs iff some connected PC wants the phone mic (`mic_wanted`: mic enabled on both sides and
 /// an app there is consuming the virtual mic) and Kotlin reports that recording is allowed
@@ -91,7 +133,8 @@ mod tests {
         assert!(p.update(false, t0 + Duration::from_secs(1)));
         assert_eq!(p.deadline(), Some(t0 + Duration::from_secs(1) + OUTPUT_IDLE_CLOSE));
         assert!(p.update(false, t0 + Duration::from_secs(30)), "still inside the idle window");
-        assert!(!p.update(false, t0 + Duration::from_secs(31)));
+        assert!(p.update(false, t0 + Duration::from_secs(300)));
+        assert!(!p.update(false, t0 + Duration::from_secs(301)));
         assert_eq!(p.deadline(), None);
     }
 
@@ -103,8 +146,41 @@ mod tests {
         p.update(false, t0 + Duration::from_secs(20));
         assert!(p.update(true, t0 + Duration::from_secs(29)));
         assert!(p.update(false, t0 + Duration::from_secs(40)));
-        assert!(p.update(false, t0 + Duration::from_secs(69)));
-        assert!(!p.update(false, t0 + Duration::from_secs(70)));
+        assert!(p.update(false, t0 + Duration::from_secs(339)));
+        assert!(!p.update(false, t0 + Duration::from_secs(340)));
+    }
+
+    #[test]
+    fn continuous_audio_outlives_a_stuck_recorder() {
+        let mut hub = HubStatus { mic_wanted: true, ..Default::default() };
+        let mut pc = crate::status::tests::connected(Some("pc"));
+        pc.mic_enabled = true;
+        pc.mic_demanded = true;
+        hub.peers.push(audiobridge_core::session::PeerStatus {
+            id: "pc".into(), status: pc, muted: false, resting: false,
+        });
+        let mut lease = MicLease::default();
+        let mut output = OutputPolicy::default();
+        let start = Instant::now();
+        for seconds in [0, 299, 300, 600, 3600] {
+            let now = start + Duration::from_secs(seconds);
+            assert!(output.update(true, now));
+            assert_eq!(lease.update(&hub, true, now), seconds < 300);
+        }
+        let now = start + Duration::from_secs(3601);
+        hub.peers[0].status.state = audiobridge_core::session::ConnState::Reconnecting;
+        assert!(!lease.update(&hub, true, now));
+        hub.peers[0].status.state = audiobridge_core::session::ConnState::Connected;
+        assert!(!lease.update(&hub, true, now));
+        lease.renew();
+        assert!(lease.update(&hub, true, now));
+        hub.mic_wanted = false;
+        hub.peers[0].status.mic_demanded = false;
+        assert!(!lease.update(&hub, true, now));
+        hub.peers[0].status.mic_demanded = true;
+        hub.mic_wanted = true;
+        assert!(lease.update(&hub, true, now));
+        assert!(!lease.update(&hub, false, now));
     }
 
     #[test]

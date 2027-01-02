@@ -30,6 +30,14 @@ impl Mixer {
         }
     }
 
+    pub(crate) fn park(&mut self) {
+        self.playouts.iter_mut().for_each(Playout::park);
+    }
+
+    pub(crate) fn prepare(&mut self) -> anyhow::Result<()> {
+        self.playouts.iter_mut().try_for_each(Playout::prepare)
+    }
+
     pub(crate) fn channels(&self) -> usize {
         self.channels
     }

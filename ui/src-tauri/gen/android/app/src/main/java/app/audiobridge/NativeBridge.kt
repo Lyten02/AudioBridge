@@ -45,6 +45,7 @@ object NativeBridge {
      * are not disturbed.
      */
     external fun wake()
+    external fun renewMic()
 
     external fun statusJson(): String
 

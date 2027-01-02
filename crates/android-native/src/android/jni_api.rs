@@ -258,6 +258,15 @@ pub extern "system" fn Java_app_audiobridge_NativeBridge_setMetered<'l>(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_audiobridge_NativeBridge_renewMic<'l>(_env: JNIEnv<'l>, _this: JObject<'l>) {
+    guard("renewMic", (), || {
+        if let Some(engine) = engine_or_log("renewMic") {
+            engine.send(Cmd::RenewMic);
+        }
+    })
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_audiobridge_NativeBridge_wake<'l>(_env: JNIEnv<'l>, _this: JObject<'l>) {
     guard("wake", (), || {
         if let Some(engine) = engine_or_log("wake") {

@@ -220,6 +220,44 @@ fn dft_amplitude(x: &[f32], f: f64) -> f64 {
     2.0 * (re * re + im * im).sqrt() / x.len() as f64
 }
 
+/// In-memory audio only. Exercise callback suspension (no silence marker), not just zero PCM.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resume_after_suspended_callbacks() {
+    let (pc, phone) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let server = start_server(pc.path(), "resume", NetOptions::local_only()).await;
+    let hub = start_hub(phone.path(), vec![pairing_of(&server)]).await;
+    let mut hs = hub.status();
+    let mut ss = server.status();
+    let timeout = Duration::from_secs(4);
+    let mut worst = [Duration::ZERO; 2];
+    for cycle in 1..=20 {
+        server.set_mic_demand(true);
+        wait_for(&mut hs, timeout, "mic request", |h| h.mic_wanted).await;
+        let start = Instant::now();
+        let pc_in = capture_clock(server.pc_audio_capture(), 800.0, 0.5, 20, None);
+        let mic_in = capture_clock(hub.mic_capture(), 440.0, 0.5, 20, None);
+        wait_for(&mut hs, timeout, "new audio", |h| h.pc_audio_active).await;
+        let mut output = hub.pc_audio_playout();
+        output.prepare().unwrap();
+        let audio = playout_clock(output, 26, 0.2);
+        let mic = playout_clock(server.mic_playout(), 26, 0.2);
+        join(pc_in).await;
+        join(mic_in).await;
+        for (i, out) in [join(audio).await, join(mic).await].iter().enumerate() {
+            let onset = out.first_loud.unwrap_or_else(|| panic!("cycle {cycle} direction {i} silent"));
+            worst[i] = worst[i].max(onset.duration_since(start));
+        }
+        hub.mic_capture().park();
+        server.set_mic_demand(false);
+        wait_for(&mut hs, timeout, "idle", |h| !h.pc_audio_active && !h.mic_wanted).await;
+        hub.pc_audio_playout().park();
+        wait_for(&mut ss, timeout, "mic idle", |s| !s.mic.active).await;
+        println!("cycle {cycle}: worst output {:?}, mic {:?}", worst[0], worst[1]);
+    }
+    hub.shutdown().await;
+    server.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn audio_both_directions_and_latency() {
     init_logs();

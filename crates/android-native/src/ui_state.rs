@@ -13,7 +13,6 @@ use serde::Deserialize;
 #[serde(rename_all = "camelCase", default)]
 pub struct UiFacts {
     pub service: bool,
-    pub battery_paused: bool,
     pub pcs: Vec<PcFact>,
     pub mic: bool,
     /// The service may record right now.
@@ -36,7 +35,6 @@ impl Default for UiFacts {
     fn default() -> Self {
         UiFacts {
             service: false,
-            battery_paused: false,
             pcs: Vec::new(),
             mic: false,
             mic_ready: false,
@@ -78,7 +76,6 @@ pub fn build(me: &Identity, facts: &UiFacts, net: Net, capturing: bool, level: f
         muted_pcs: Some(facts.pcs.iter().filter(|p| p.muted).map(|p| p.id.clone()).collect()),
         headset: Some(facts.headset.clone()),
         mic_ready: Some(facts.mic_ready),
-        battery_paused: facts.battery_paused.then_some(true),
         ..Settings::default()
     };
     let hub = match &net {
@@ -291,7 +288,7 @@ pub(crate) mod tests {
         assert_eq!(build(&me(""), &no_pc, Net::Off, false, 0.0), sample("state-phone-no-pc.json"));
 
         let setup = facts(&format!(
-            r#"{{"service":false,"batteryPaused":true,"mic":true,"volume":60,"headset":{headset},"pcs":[{{"id":"{PC}","name":"lyten-pc"}}],
+            r#"{{"service":false,"mic":true,"volume":60,"headset":{headset},"pcs":[{{"id":"{PC}","name":"lyten-pc"}}],
             "setup":["notifications","microphone","battery","autostart"]}}"#
         ));
         assert_eq!(build(&me(""), &setup, Net::Off, false, 0.0), sample("state-phone-setup.json"));

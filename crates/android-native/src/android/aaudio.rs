@@ -34,6 +34,7 @@ pub type ErrorSink = Arc<dyn Fn(Dir, u64, i32) + Send + Sync>;
 pub trait Endpoint: Send + 'static {
     const DIR: Dir;
     fn channels(&self) -> usize;
+    fn prepare(&mut self) -> Result<(), String> { Ok(()) }
     /// # Safety
     /// `data` points to `frames * channels()` f32 samples owned by AAudio for the duration of the call.
     unsafe fn process(&mut self, data: *mut c_void, frames: usize);
@@ -41,6 +42,9 @@ pub trait Endpoint: Send + 'static {
 
 impl Endpoint for PlayoutHandle {
     const DIR: Dir = Dir::Output;
+    fn prepare(&mut self) -> Result<(), String> {
+        PlayoutHandle::prepare(self).map_err(|e| e.to_string())
+    }
     fn channels(&self) -> usize {
         PlayoutHandle::channels(self)
     }
@@ -173,7 +177,10 @@ unsafe impl<H: Endpoint> Send for Stream<H> {}
 
 impl<H: Endpoint> Stream<H> {
     /// Opens and starts a stream for `handle`. On failure the handle is returned with the reason.
-    pub fn open(handle: H, gen: u64, sink: ErrorSink) -> Result<Self, (H, String)> {
+    pub fn open(mut handle: H, gen: u64, sink: ErrorSink) -> Result<Self, (H, String)> {
+        if let Err(reason) = handle.prepare() {
+            return Err((handle, reason));
+        }
         let channels = handle.channels() as i32;
         let ctx = Box::into_raw(Box::new(Ctx {
             handle: UnsafeCell::new(handle),

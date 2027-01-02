@@ -16,10 +16,22 @@ class WakeReceiver : BroadcastReceiver() {
 }
 
 internal const val ACTION_WAKE = "app.audiobridge.action.WAKE"
+internal const val ACTION_ENABLE = "app.audiobridge.action.ENABLE"
 
-private fun wake(context: Context) {
+/** Only the authenticated debugging shell, not an automatic LytenHub wake. */
+class EnableReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION_ENABLE) return
+        val prefs = Prefs.get(context)
+        if (prefs.pcs.value.isEmpty()) return
+        prefs.setServiceEnabled(true)
+        wake(context, ACTION_ENABLE)
+    }
+}
+
+private fun wake(context: Context, action: String = ACTION_WAKE) {
     try {
-        ContextCompat.startForegroundService(context, Intent(context, BridgeService::class.java).setAction(ACTION_WAKE))
+        ContextCompat.startForegroundService(context, Intent(context, BridgeService::class.java).setAction(action))
     } catch (e: RuntimeException) {
         Log.w("AudioBridge", "Background wake refused", e)
     }

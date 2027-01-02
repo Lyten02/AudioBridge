@@ -34,9 +34,15 @@ pub(crate) enum GateAction {
 }
 
 /// Silence suppression state machine.
-#[derive(Default)]
 pub(crate) struct SilenceGate {
     silent_frames: u32,
+}
+
+impl Default for SilenceGate {
+    fn default() -> Self {
+        // There is no tail to flush before the first non-silent sample.
+        Self { silent_frames: SILENCE_FRAMES + MARKER_REPEATS }
+    }
 }
 
 impl SilenceGate {
@@ -56,7 +62,7 @@ impl SilenceGate {
     }
 
     pub(crate) fn reset(&mut self) {
-        self.silent_frames = 0;
+        *self = Self::default();
     }
 }
 
@@ -90,6 +96,7 @@ pub(crate) struct TxShared {
     pub(crate) level: LevelMeter,
     targets: Mutex<Vec<Target>>,
     reset: AtomicBool,
+    pub(crate) park: AtomicBool,
     stop: AtomicBool,
 }
 
@@ -147,13 +154,14 @@ impl TxStream {
             level: LevelMeter::default(),
             targets: Mutex::new(Vec::new()),
             reset: AtomicBool::new(true),
+            park: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         });
         let encoder = Encoder::new(stream.channels(), bitrate, complexity)?;
         let sh = shared.clone();
         let thread = std::thread::Builder::new()
             .name(format!("audiobridge-tx-{stream:?}"))
-            .spawn(move || sender_loop(stream, consumer, encoder, sh))?;
+            .spawn(move || sender_loop(stream, consumer, encoder, bitrate, complexity, sh))?;
         let handle = thread.thread().clone();
         Ok((
             Self {
@@ -182,8 +190,12 @@ fn send(target: &Target, data: &[u8]) {
     target.stats.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
 }
 
-fn sender_loop(stream: StreamId, mut consumer: Consumer<f32>, mut encoder: Encoder, shared: Arc<TxShared>) {
+fn sender_loop(
+    stream: StreamId, mut consumer: Consumer<f32>, encoder: Encoder,
+    bitrate: i32, complexity: i32, shared: Arc<TxShared>,
+) {
     let frame_len = FRAME_SAMPLES * encoder.channels();
+    let mut codec = Some(encoder);
     let mut frame = vec![0f32; frame_len];
     let mut packet = vec![0u8; DATAGRAM_HEADER_LEN + MAX_AUDIO_PAYLOAD];
     let mut marker = [0u8; DATAGRAM_HEADER_LEN];
@@ -201,7 +213,9 @@ fn sender_loop(stream: StreamId, mut consumer: Consumer<f32>, mut encoder: Encod
             chunk.commit_all();
 
             if shared.reset.swap(false, Ordering::AcqRel) {
-                encoder.reset();
+                if let Some(encoder) = &mut codec {
+                    encoder.reset();
+                }
                 gate.reset();
             }
             let mut targets = shared.targets.lock();
@@ -219,6 +233,16 @@ fn sender_loop(stream: StreamId, mut consumer: Consumer<f32>, mut encoder: Encod
             shared.level.add(peak);
             match gate.on_frame(is_silent(peak)) {
                 GateAction::Send => {
+                    let encoder = match &mut codec {
+                        Some(enc) => enc,
+                        None => match Encoder::new(stream.channels(), bitrate, complexity) {
+                            Ok(enc) => codec.insert(enc),
+                            Err(err) => {
+                                tracing::warn!("opus restart failed: {err:#}");
+                                continue;
+                            }
+                        },
+                    };
                     let n = match encoder.encode(&frame, &mut packet[DATAGRAM_HEADER_LEN..]) {
                         Ok(n) => n,
                         Err(err) => {
@@ -254,6 +278,14 @@ fn sender_loop(stream: StreamId, mut consumer: Consumer<f32>, mut encoder: Encod
                 GateAction::Skip => {}
             }
         }
+        if shared.park.swap(false, Ordering::AcqRel) {
+            codec = None;
+            gate.reset();
+            for t in shared.targets.lock().iter_mut() {
+                t.stats.active.store(false, Ordering::Relaxed);
+                t.fresh = true;
+            }
+        }
         std::thread::park();
     }
 }
@@ -265,6 +297,7 @@ mod tests {
     #[test]
     fn silence_gate_sequence() {
         let mut g = SilenceGate::default();
+        assert_eq!(g.on_frame(true), GateAction::Skip);
         assert_eq!(g.on_frame(false), GateAction::Send);
         for _ in 0..SILENCE_FRAMES {
             assert_eq!(g.on_frame(true), GateAction::Send);
